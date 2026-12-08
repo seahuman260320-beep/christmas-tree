@@ -34,6 +34,15 @@
     .swatch[aria-pressed="true"] span { outline: 1px solid #f5eee5; outline-offset: 4px }
     .actions { display: flex; gap: 4px }
     .actions button { padding-inline: 8px; background: #ffffff0d }
+    #music { display: inline-flex; align-items: center; gap: 4px; transition: color .3s, background .3s, box-shadow .3s }
+    #music.on { color: #ffd98a; background: #ffb3471c; box-shadow: inset 0 0 0 1px #ffd98a55 }
+    #music.on .eq { display: inline-flex }
+    #music.off .eq { display: none }
+    .eq { display: none; align-items: flex-end; gap: 2px; height: 12px }
+    .eq i { width: 2px; height: 40%; background: currentColor; border-radius: 1px; animation: eq 900ms ease-in-out infinite alternate }
+    .eq i:nth-child(2) { animation-delay: -300ms }
+    .eq i:nth-child(3) { animation-delay: -600ms }
+    @keyframes eq { from { height: 25% } to { height: 100% } }
     .status { width: 100%; margin: 1px 0 3px; color: #d3c6b6; text-align: center; font-size: .74rem }
     .fallback { position: absolute; bottom: max(20px, env(safe-area-inset-bottom)); left: 50%;
       transform: translateX(-50%); width: min(390px, calc(100% - 32px)); margin: 0; padding: 12px 16px;
@@ -51,6 +60,7 @@
     <div id="controls" class="controls" hidden>
       <div id="swatches" class="swatches" role="group" aria-label="选择配色"></div>
       <div class="actions">
+        <button id="music" type="button" class="off" aria-label="背景音乐" aria-pressed="false">♪ <span class="eq" aria-hidden="true"><i></i><i></i><i></i></span>音乐</button>
         <button id="play" type="button">暂停</button>
         <button id="replay" type="button">重播</button>
       </div>
@@ -535,6 +545,134 @@
   canvas.addEventListener("webglcontextrestored", () => location.reload());
 })();
 
+  </script>
+  <script>
+  (() => {
+    "use strict";
+    const btn = document.getElementById("music");
+    if (!btn) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) { btn.hidden = true; return; }
+
+    let ctx = null, master = null, playing = false, timer = null;
+    let ev = [], loopLen = 0, loopStart = 0, idx = 0;
+
+    // 音名 -> 频率
+    const FREQ = (() => {
+      const m = {}, names = ["C","C#","D","D#","E","F","F#","G","G#","A","A#","B"];
+      for (let o = 2; o <= 6; o++) for (let i = 0; i < 12; i++)
+        m[names[i] + o] = 440 * Math.pow(2, (((o + 1) * 12 + i) - 69) / 12);
+      return m;
+    })();
+
+    // Jingle Bells 副歌，单位 = 八分音符
+    const MELODY = [
+      ["E4",1],["E4",1],["E4",2],
+      ["E4",1],["E4",1],["E4",2],
+      ["E4",1],["G4",1],["C4",1],["D4",1],
+      ["E4",4],
+      ["F4",1],["F4",1],["F4",1],["F4",1],
+      ["F4",1],["E4",1],["E4",1],["E4",1],
+      ["E4",1],["D4",1],["D4",1],["E4",1],
+      ["D4",2],["G4",2],
+    ];
+    const UNIT = 0.22, GAP = 1.4;
+
+    function buildTimeline() {
+      const list = [];
+      let t = 0;
+      for (const [n, len] of MELODY) {
+        list.push({ t, f: FREQ[n], d: len * UNIT * 0.94, type: "lead", g: 0.9 });
+        t += len * UNIT;
+      }
+      const end = t;
+      const chords = [
+        ["C3","E3","G3","C4"], ["G2","D3","G3","B3"],
+        ["C3","E3","G3","C4"], ["F2","A2","C3","F3"],
+        ["C3","E3","G3","C4"], ["G2","D3","G3","B3"],
+        ["C3","E3","G3","C4"],
+      ];
+      let a = 0, k = 0;
+      while (a < end) {
+        const ch = chords[Math.floor(k / 4) % chords.length];
+        list.push({ t: a, f: FREQ[ch[k % 4]], d: UNIT * 1.7, type: "pad", g: 0.26 });
+        a += UNIT * 2; k++;
+      }
+      list.push({ t: 0, f: FREQ["C6"], d: 0.5, type: "pad", g: 0.12 });
+      list.push({ t: end * 0.5, f: FREQ["E6"], d: 0.5, type: "pad", g: 0.1 });
+      list.sort((x, y) => x.t - y.t);
+      return { list, len: end + GAP };
+    }
+
+    function voice(e, when) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, when);
+      g.gain.linearRampToValueAtTime(e.g, when + (e.type === "lead" ? 0.006 : 0.02));
+      g.gain.exponentialRampToValueAtTime(0.0001, when + e.d);
+      g.connect(master);
+      if (e.type === "lead") {
+        const o1 = ctx.createOscillator(); o1.type = "triangle"; o1.frequency.value = e.f;
+        const o2 = ctx.createOscillator(); o2.type = "sine"; o2.frequency.value = e.f * 2;
+        const g2 = ctx.createGain(); g2.gain.value = 0.3;
+        o2.connect(g2); g2.connect(g); o1.connect(g);
+        o1.start(when); o2.start(when);
+        o1.stop(when + e.d + 0.05); o2.stop(when + e.d + 0.05);
+      } else {
+        const o = ctx.createOscillator(); o.type = "sine"; o.frequency.value = e.f;
+        o.connect(g); o.start(when); o.stop(when + e.d + 0.05);
+      }
+    }
+
+    function pump() {
+      if (!playing) return;
+      const now = ctx.currentTime;
+      if (loopStart + loopLen < now) { loopStart = now + 0.08; idx = 0; }
+      while (loopStart + ev[idx].t < now + 0.25) {
+        voice(ev[idx], loopStart + ev[idx].t);
+        idx++;
+        if (idx >= ev.length) { idx = 0; loopStart += loopLen; }
+      }
+      timer = setTimeout(pump, 80);
+    }
+
+    function setUI(on) {
+      btn.classList.toggle("on", on);
+      btn.classList.toggle("off", !on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+
+    btn.addEventListener("click", () => {
+      if (!ctx) {
+        ctx = new AC();
+        master = ctx.createGain();
+        master.gain.value = 0;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass"; lp.frequency.value = 6200;
+        master.connect(lp); lp.connect(ctx.destination);
+        const tl = buildTimeline(); ev = tl.list; loopLen = tl.len;
+      }
+      if (ctx.state === "suspended") ctx.resume();
+      playing = !playing;
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(master.gain.value, now);
+      if (playing) {
+        master.gain.linearRampToValueAtTime(0.2, now + 0.5);
+        loopStart = now + 0.12; idx = 0;
+        pump();
+      } else {
+        master.gain.linearRampToValueAtTime(0, now + 0.35);
+        clearTimeout(timer);
+      }
+      setUI(playing);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!ctx || !playing) return;
+      clearTimeout(timer);
+      if (!document.hidden) { loopStart = ctx.currentTime + 0.12; idx = 0; pump(); }
+    });
+  })();
   </script>
 </body>
 </html>
