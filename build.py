@@ -1,0 +1,624 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""在 christmas-tree 上注入「祝福挂卡 + 分享」与三项特效，生成 index.html。
+从 christmas-tree-viral.html（上游原始文件）重建，重复运行是安全的。
+"""
+import io, os, sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TARGET = os.path.join(HERE, "index.html")
+# 用上游仓库跟踪的原始文件作为重建源，避免仓库里再存一份 4.3 MB 的副本
+ORIG = os.path.join(HERE, "christmas-tree-viral.html")
+
+CSS = """
+    /* ===================== 祝福挂卡 ===================== */
+    .wish-layer { position: absolute; inset: 0; z-index: 1; display: flex;
+      justify-content: space-between; align-items: stretch;
+      padding: 0 clamp(16px, 13vw, 230px); pointer-events: none;
+      transform: translate3d(var(--wish-px, 0px), var(--wish-py, 0px), 0) }
+    .wish-col { display: flex; flex-direction: column; justify-content: center;
+      gap: clamp(10px, 2.4vh, 30px); padding-bottom: clamp(112px, 17vh, 210px) }
+    .wish-col-l { padding-top: clamp(80px, 19vh, 200px) }
+    .wish-col-r { padding-top: clamp(58px, 14vh, 165px) }
+    .wish-card { position: relative; pointer-events: auto; width: clamp(96px, 15.5vw, 172px);
+      padding: 13px 12px 11px; border-radius: 4px 4px 6px 6px;
+      background: var(--paper, #f2e4c9); color: #3a2c1b;
+      font-size: clamp(.64rem, 1vw, .76rem); line-height: 1.55; text-align: left;
+      border: 1px solid #00000024;
+      box-shadow: 0 14px 26px -10px #000000cc, 0 3px 8px #00000066, inset 0 1px 0 #ffffff8c;
+      transform-origin: 50% -12px; cursor: pointer;
+      animation: wish-drop .95s cubic-bezier(.2, .9, .3, 1.15) both;
+      animation-delay: var(--delay, 0s) }
+    .wish-card::before { content: ""; position: absolute; top: -12px; left: 50%; width: 1px;
+      height: 12px; background: #b9a07799; transform: translateX(-.5px) }
+    .wish-pin { position: absolute; top: -17px; left: 50%; width: 6px; height: 6px; margin-left: -3px;
+      border-radius: 50%; background: #e3c88f; box-shadow: 0 0 9px 1px #e8cf9a80 }
+    .wish-inner { display: block; animation: wish-hang var(--period, 8s) ease-in-out infinite;
+      animation-delay: var(--phase, 0s) }
+    .wish-body { display: block; font-family: "Songti SC", "SimSun", Georgia, serif;
+      word-break: break-word; text-wrap: balance }
+    .wish-from { display: block; margin-top: 4px; text-align: right; font-size: .92em; opacity: .7 }
+    .wish-card.is-shared { padding-top: 22px }
+    .wish-card.is-shared::after { content: "来自朋友"; position: absolute; top: 0; left: 0;
+      right: 0; padding: 3px 0 4px; border-radius: 4px 4px 0 0; text-align: center;
+      background: #b9863f; color: #fff8ea; font-size: .52rem; letter-spacing: .1em }
+    @keyframes wish-drop {
+      from { opacity: 0; transform: translateY(-30px) rotate(calc(var(--tilt) * 2.4)) scale(.92) }
+      to { opacity: 1; transform: translateY(0) rotate(var(--tilt)) scale(1) } }
+    @keyframes wish-hang {
+      0%, 100% { transform: rotate(calc(var(--tilt) - 1.5deg)) }
+      50% { transform: rotate(calc(var(--tilt) + 1.5deg)) } }
+    .wish-cta { width: 100%; min-height: 34px; border-radius: 11px; font-size: .76rem;
+      color: #ffe4b0; background: #ffb34714; border: 1px solid #ffd98a3d;
+      display: flex; align-items: center; justify-content: center; gap: 5px;
+      transition: background .3s, border-color .3s, box-shadow .3s }
+    .wish-cta::before { content: "\\270E"; font-size: .92em }
+    .wish-cta:hover { background: #ffb34726; border-color: #ffd98a66 }
+    .wish-cta.hint { animation: wish-hint 2.6s ease-in-out 3 }
+    @keyframes wish-hint {
+      0%, 100% { box-shadow: 0 0 0 0 #ffd98a00; border-color: #ffd98a3d }
+      50% { box-shadow: 0 0 0 6px #ffd98a1f; border-color: #ffd98aaa } }
+    .wish-panel { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center;
+      padding: 22px; background: #040407cc;
+      -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px) }
+    .wish-panel[hidden] { display: none }
+    .wish-form { width: min(354px, 100%); padding: 22px 22px 18px; border-radius: 18px;
+      background: #15151b; border: 1px solid #ffffff24; box-shadow: 0 30px 70px -18px #000;
+      animation: wish-rise .4s cubic-bezier(.2, .8, .3, 1) both }
+    @keyframes wish-rise { from { opacity: 0; transform: translateY(14px) scale(.97) } }
+    .wish-form h2 { margin: 0 0 5px; font-size: 1.02rem; font-weight: 500; color: #f6ecd9 }
+    .wish-form .sub { margin: 0 0 16px; font-size: .74rem; color: #a79c8c; line-height: 1.55 }
+    .wish-form label { display: block; margin-bottom: 12px }
+    .wish-form label span { display: block; margin-bottom: 6px; font-size: .72rem; color: #a79c8c }
+    .wish-form input { width: 100%; min-height: 42px; padding: 0 12px; border-radius: 10px;
+      border: 1px solid #ffffff24; background: #0d0d11; color: #f4ece0;
+      font: inherit; font-size: .84rem }
+    .wish-form input:focus { outline: none; border-color: #ffd98a80 }
+    .wish-form input::placeholder { color: #6b6357 }
+    .wish-form .row { display: flex; gap: 8px; margin-top: 16px }
+    .wish-form .row button { flex: 1; min-height: 42px; border-radius: 11px; font-size: .82rem }
+    .wish-form .primary { background: #f0d9a6; color: #221a0d; font-weight: 500 }
+    .wish-form .primary:disabled { opacity: .4; cursor: default }
+    .wish-form .ghost { background: #ffffff0f; color: #d9cfc0 }
+    .wish-toast { position: fixed; left: 50%; z-index: 42; transform: translateX(-50%);
+      bottom: clamp(176px, 28vh, 280px); display: flex; align-items: center; gap: 10px;
+      padding: 9px 9px 9px 16px; border-radius: 999px; background: #1b1b22f2;
+      border: 1px solid #ffffff26; box-shadow: 0 18px 40px -12px #000;
+      font-size: .77rem; color: #f0e6d6; max-width: min(560px, calc(100% - 28px));
+      animation: wish-rise .35s ease-out both }
+    .wish-toast[hidden] { display: none }
+    .wish-toast span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      user-select: all; -webkit-user-select: all }
+    .wish-toast.is-url span { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .68rem; cursor: text }
+    .wish-toast.is-url::before { content: "手动复制"; flex: 0 0 auto; color: #ffc46b; font-size: .72rem }
+    .wish-toast button { min-height: 32px; padding: 0 14px; border-radius: 999px;
+      background: #f0d9a6; color: #221a0d; font-size: .75rem; white-space: nowrap }
+    .controls { z-index: 3 }
+    @media (max-aspect-ratio: 4/5) {
+      .wish-layer { inset: auto 0 auto 0; bottom: clamp(180px, 25vh, 260px); height: auto;
+        flex-direction: row; justify-content: center; justify-content: safe center;
+        align-items: flex-end; gap: 8px; padding: 0 8px;
+        overflow-x: auto; overflow-y: visible; scrollbar-width: none; pointer-events: auto }
+      .wish-layer::-webkit-scrollbar { display: none }
+      .wish-col { display: contents }
+      .wish-card { width: 116px; padding: 11px 10px 10px; font-size: .6rem; line-height: 1.5;
+        animation: wish-drop .8s cubic-bezier(.2, .9, .3, 1.15) both }
+      .wish-card.is-shared { padding-top: 20px }
+      .wish-toast { bottom: clamp(320px, 40vh, 400px) }
+      .wish-card::before, .wish-pin { display: none }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .wish-card, .wish-inner, .wish-cta.hint { animation: none !important } }
+"""
+
+CTA = """      <button id="wishToggle" type="button" class="wish-cta">挂一句祝福</button>
+      """
+
+PANEL = """
+  <div id="wish-layer" class="wish-layer" aria-live="polite" aria-label="树上的祝福"></div>
+  <div id="wishPanel" class="wish-panel" hidden role="dialog" aria-modal="true" aria-labelledby="wishTitle">
+    <form class="wish-form" id="wishForm" novalidate>
+      <h2 id="wishTitle">挂一句祝福</h2>
+      <p class="sub">写下来，它就挂在树上。然后把链接发给对方，他一打开就能看到。</p>
+      <label>
+        <span>祝福内容</span>
+        <input id="wishText" type="text" maxlength="40" autocomplete="off"
+               placeholder="愿你所求皆如愿，所行化坦途">
+      </label>
+      <label>
+        <span>署名</span>
+        <input id="wishFrom" type="text" maxlength="12" autocomplete="off"
+               placeholder="留空则不署名">
+      </label>
+      <div class="row">
+        <button type="button" class="ghost" id="wishCancel">取消</button>
+        <button type="submit" class="primary" id="wishSave">挂上树</button>
+      </div>
+    </form>
+  </div>
+  <div id="wishToast" class="wish-toast" hidden>
+    <span id="wishToastText"></span>
+    <button type="button" id="wishCopy">复制链接</button>
+  </div>
+"""
+
+JS = """
+  <script>
+  (function () {
+    "use strict";
+    var STORE = "wish_cards_v1", MAX = 5;
+    var PAPERS = ["#f3e6cc", "#efe0e4", "#e3ecdf", "#f0e8d2", "#e7e3f0"];
+    var TILT_JITTER = [0, 0.7, -0.5, 0.9, -0.6];
+
+    var main = document.querySelector("main");
+    var layer = document.getElementById("wish-layer");
+    var toggle = document.getElementById("wishToggle");
+    var panel = document.getElementById("wishPanel");
+    var form = document.getElementById("wishForm");
+    var input = document.getElementById("wishText");
+    var fromInput = document.getElementById("wishFrom");
+    var saveBtn = document.getElementById("wishSave");
+    var cancelBtn = document.getElementById("wishCancel");
+    var toast = document.getElementById("wishToast");
+    var toastText = document.getElementById("wishToastText");
+    var copyBtn = document.getElementById("wishCopy");
+    if (!main || !layer || !toggle || !panel) return;
+
+    /* ---------- 编解码：UTF-8 安全的 base64url ---------- */
+    function enc(obj) {
+      var bytes = new TextEncoder().encode(JSON.stringify(obj)), bin = "";
+      for (var i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\\+/g, "-").replace(/\\//g, "_").replace(/=+$/, "");
+    }
+    function dec(str) {
+      try {
+        var b64 = str.replace(/-/g, "+").replace(/_/g, "/");
+        while (b64.length % 4) b64 += "=";
+        var bin = atob(b64), bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return JSON.parse(new TextDecoder().decode(bytes));
+      } catch (e) { return null; }
+    }
+
+    /* ---------- 本地留存 ---------- */
+    function load() {
+      try {
+        var raw = localStorage.getItem(STORE);
+        var arr = raw ? JSON.parse(raw) : [];
+        return Array.isArray(arr) ? arr.slice(0, MAX) : [];
+      } catch (e) { return []; }
+    }
+    function persist() {
+      try { localStorage.setItem(STORE, JSON.stringify(list)); } catch (e) {}
+    }
+
+    /* ---------- 音效：挂卡时一声清越的钟 ---------- */
+    var ac = null;
+    function chime() {
+      try {
+        if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
+        if (ac.state === "suspended") ac.resume();
+        var t0 = ac.currentTime + 0.02;
+        var bus = ac.createGain();
+        bus.gain.value = 0.15;
+        bus.connect(ac.destination);
+        [1174.66, 1567.98, 2349.32].forEach(function (f, i) {
+          var o = ac.createOscillator(), g = ac.createGain();
+          o.type = "sine";
+          o.frequency.value = f;
+          o.detune.value = i * 3 - 3;
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(0.55 / (i + 1), t0 + 0.006);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.95 + i * 0.16);
+          o.connect(g); g.connect(bus);
+          o.start(t0); o.stop(t0 + 1.4);
+        });
+      } catch (e) {}
+    }
+
+    /* ---------- 分享链接 ---------- */
+    function shareURL(w) {
+      try {
+        var url = new URL(location.href);
+        url.hash = "w=" + enc({ t: w.text, f: w.from || "" });
+        return url.toString();
+      } catch (e) {
+        return location.href.split("#")[0] + "#w=" + enc({ t: w.text, f: w.from || "" });
+      }
+    }
+    function copyText(text) {
+      var ok = false;
+      try {
+        var ta = document.createElement("textarea");
+        ta.value = text;
+        ta.setAttribute("readonly", "");
+        ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;padding:0;border:0";
+        document.body.appendChild(ta);
+        ta.select();
+        ta.setSelectionRange(0, text.length);
+        ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+      } catch (e) { ok = false; }
+      if (ok) return Promise.resolve(true);
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        return navigator.clipboard.writeText(text).then(function () { return true; },
+          function () { return false; });
+      }
+      return Promise.resolve(false);
+    }
+
+    /* ---------- 渲染 ---------- */
+    var list = [];
+    function render() {
+      layer.textContent = "";
+      var left = document.createElement("div");
+      var right = document.createElement("div");
+      left.className = "wish-col wish-col-l";
+      right.className = "wish-col wish-col-r";
+
+      list.forEach(function (w, i) {
+        var card = document.createElement("div");
+        card.className = "wish-card" + (w.shared ? " is-shared" : "");
+        var isLeft = i % 2 === 0;
+        card.style.setProperty("--tilt",
+          ((isLeft ? 2.2 : -2.2) + TILT_JITTER[i % TILT_JITTER.length]).toFixed(1) + "deg");
+        card.style.order = String(i);
+        card.style.setProperty("--delay", (i * 0.14).toFixed(2) + "s");
+        card.style.setProperty("--phase", (-(i * 1.7) % 8).toFixed(2) + "s");
+        card.style.setProperty("--period", (7.5 + (i % 3) * 1.4).toFixed(1) + "s");
+        card.style.setProperty("--paper", w.paper || PAPERS[i % PAPERS.length]);
+        card.title = "点击复制这张祝福的分享链接";
+
+        var pin = document.createElement("span");
+        pin.className = "wish-pin";
+        var inner = document.createElement("span");
+        inner.className = "wish-inner";
+        var body = document.createElement("span");
+        body.className = "wish-body";
+        body.textContent = w.text;
+        inner.appendChild(body);
+        if (w.from) {
+          var from = document.createElement("span");
+          from.className = "wish-from";
+          from.textContent = "\\u2014 " + w.from;
+          inner.appendChild(from);
+        }
+        card.appendChild(pin);
+        card.appendChild(inner);
+        card.addEventListener("click", function () { onCardClick(w); });
+        (i % 2 === 0 ? left : right).appendChild(card);
+      });
+
+      if (left.childNodes.length) layer.appendChild(left);
+      if (right.childNodes.length) layer.appendChild(right);
+    }
+
+    /* ---------- 面板 ---------- */
+    var lastFocus = null;
+    function openPanel() {
+      if (!list.length) {
+        input.value = "";
+        fromInput.value = "";
+      }
+      lastFocus = document.activeElement;
+      panel.hidden = false;
+      toggle.classList.remove("hint");
+      setTimeout(function () { input.focus(); }, 30);
+    }
+    function closePanel() {
+      panel.hidden = true;
+      if (lastFocus && lastFocus.focus) lastFocus.focus();
+    }
+
+    toggle.addEventListener("click", openPanel);
+    cancelBtn.addEventListener("click", closePanel);
+    panel.addEventListener("click", function (e) { if (e.target === panel) closePanel(); });
+    document.addEventListener("keydown", function (e) {
+      if (e.key === "Escape" && !panel.hidden) closePanel();
+    });
+
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var text = (input.value || "").trim().slice(0, 40);
+      if (!text) { input.focus(); return; }
+      var wish = {
+        text: text,
+        from: (fromInput.value || "").trim().slice(0, 12),
+        paper: PAPERS[list.length % PAPERS.length]
+      };
+      list = [wish].concat(list).slice(0, MAX);
+      persist();
+      render();
+      chime();
+      closePanel();
+      showToast("祝福已挂上树", wish);
+    });
+
+    /* ---------- 提示条 ---------- */
+    var toastTimer = 0, toastWish = null;
+    function showToast(message, wish, hold, asUrl) {
+      toastWish = wish || null;
+      toastText.textContent = message;
+      toast.classList.toggle("is-url", !!asUrl);
+      copyBtn.hidden = !toastWish;
+      toast.hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toast.hidden = true; }, hold || 4200);
+    }
+    copyBtn.addEventListener("click", function () {
+      if (!toastWish) return;
+      var url = shareURL(toastWish);
+      copyText(url).then(function (ok) {
+        if (ok) showToast("链接已复制，发给他吧", null, 2600);
+        else showToast(url, null, 9000, true);
+      });
+    });
+    function onCardClick(w) {
+      var url = shareURL(w);
+      copyText(url).then(function (ok) {
+        if (ok) showToast("这张祝福的链接已复制", null, 2800);
+        else showToast(url, null, 9000, true);
+      });
+    }
+
+    /* ---------- 鼠标视差：让卡片像挂在近景 ---------- */
+    if (window.matchMedia("(hover: hover)").matches) {
+      var tx = 0, ty = 0, cx = 0, cy = 0, raf = 0;
+      function tick() {
+        cx += (tx - cx) * 0.08;
+        cy += (ty - cy) * 0.08;
+        layer.style.setProperty("--wish-px", cx.toFixed(2) + "px");
+        layer.style.setProperty("--wish-py", cy.toFixed(2) + "px");
+        raf = (Math.abs(tx - cx) + Math.abs(ty - cy) > 0.06) ? requestAnimationFrame(tick) : 0;
+      }
+      main.addEventListener("pointermove", function (e) {
+        if (e.pointerType && e.pointerType === "touch") return;
+        tx = (e.clientX / window.innerWidth - 0.5) * -17;
+        ty = (e.clientY / window.innerHeight - 0.5) * -11;
+        if (!raf) raf = requestAnimationFrame(tick);
+      }, { passive: true });
+    }
+
+    /* ---------- 启动 ---------- */
+    list = load();
+
+    function readShared() {
+      var m = /(?:^|[#&])w=([^&]+)/.exec(location.hash || "");
+      if (!m) return null;
+      var d = dec(decodeURIComponent(m[1]));
+      if (!d || !d.t) return null;
+      return {
+        text: String(d.t).slice(0, 40),
+        from: String(d.f || "").slice(0, 12),
+        paper: "#f6e7bd",
+        shared: true
+      };
+    }
+
+    function takeShared(w) {
+      list = [w].concat(list.filter(function (x) { return x.text !== w.text; })).slice(0, MAX);
+      render();
+      showToast("朋友给你留了一句祝福", null, 5200);
+      setTimeout(chime, 900);
+    }
+
+    var shared = readShared();
+    if (shared) {
+      list = [shared].concat(list.filter(function (w) { return w.text !== shared.text; })).slice(0, MAX);
+      render();
+      showToast("朋友给你留了一句祝福", null, 5200);
+      setTimeout(chime, 900);
+    } else {
+      render();
+      setTimeout(function () { toggle.classList.add("hint"); }, list.length ? 5200 : 3200);
+    }
+
+    window.addEventListener("hashchange", function () {
+      var w = readShared();
+      if (w) takeShared(w);
+    });
+  })();
+  </script>
+"""
+
+
+# ======================================================================
+# 特效补丁：待机微动 + 点击冲击波 + 深度雾
+# shader 存在 JSON 字符串里，换行是字面的 \n 两字符，故用 \\n 表示
+# ======================================================================
+FX_SHADER = [
+    # 顶点：新增 uniform
+    (
+        "uniform float u_snow;\\nuniform vec2 u_ribbon_bounds;",
+        "uniform float u_snow;\\n"
+        "uniform vec2 u_poke;\\n"
+        "uniform float u_poke_amp;\\n"
+        "uniform float u_aspect;\\n"
+        "uniform float u_fog_near;\\n"
+        "uniform float u_fog_far;\\n"
+        "uniform vec2 u_ribbon_bounds;",
+    ),
+    # 顶点：新增输出
+    (
+        "flat out int v_kind;\\nvoid main()",
+        "flat out int v_kind;\\nout float v_fog;\\nvoid main()",
+    ),
+    # 顶点：屏幕空间斥力形变（不依赖拾取）
+    (
+        "vec4 clip = u_mvp * vec4(p, 1.0);\\n    gl_Position = clip;",
+        "vec4 clip = u_mvp * vec4(p, 1.0);\\n"
+        "    if (u_poke_amp != 0.0) {\\n"
+        "        vec2 ndc = clip.xy / max(clip.w, 0.001);\\n"
+        "        vec2 raw = ndc - u_poke;\\n"
+        "        float dist = length(raw * vec2(u_aspect, 1.0));\\n"
+        "        float infl = exp(-dist * dist * 7.0);\\n"
+        "        vec2 dir = raw / max(length(raw), 0.001);\\n"
+        "        clip.xy += vec2(dir.x / max(u_aspect, .001), dir.y)"
+        " * infl * u_poke_amp * .11 * clip.w;\\n"
+        "    }\\n"
+        "    gl_Position = clip;",
+    ),
+    # 顶点：输出雾系数
+    (
+        "v_kind = kind;\\n}",
+        "v_kind = kind;\\n    v_fog = smoothstep(u_fog_near, u_fog_far, clip.w);\\n}",
+    ),
+    # 像素：接收雾系数
+    (
+        "flat in int v_kind;\\nout vec4 frag;",
+        "flat in int v_kind;\\nin float v_fog;\\nout vec4 frag;",
+    ),
+    # 像素：星星分支也要吃雾
+    (
+        "frag = vec4((v_color * star5_emission(p,u_time)) * u_scene_scale, 1.0);",
+        "frag = vec4((v_color * star5_emission(p,u_time)) * mix(1.0, .58, v_fog)"
+        " * u_scene_scale, 1.0);",
+    ),
+    # 像素：常规分支吃雾
+    (
+        "frag = vec4((emission*pulse*gain*normalization) * u_scene_scale, 1.0);",
+        "emission *= mix(1.0, .58, v_fog);\\n"
+        "    frag = vec4((emission*pulse*gain*normalization) * u_scene_scale, 1.0);",
+    ),
+]
+
+FX_RUNTIME = [
+    # 1) 注册新 uniform
+    (
+        '      ...sceneUniforms, "u_pixel_scale", "u_ribbon_bounds", "u_snow", "u_density_normalizer",\n    ]);',
+        '      ...sceneUniforms, "u_pixel_scale", "u_ribbon_bounds", "u_snow", "u_density_normalizer",\n'
+        '      "u_poke", "u_poke_amp", "u_aspect", "u_fog_near", "u_fog_far",\n    ]);',
+    ),
+    # 2) 独立时钟 + 冲击波状态
+    (
+        "  let playhead = 0, playing = true, poseOverride = null, themeOverride = null;",
+        "  let playhead = 0, playing = true, poseOverride = null, themeOverride = null;\n"
+        "  let clock = 0, pokeX = 0, pokeY = 0, pokeAt = -99, pokeAmp = 0, idleGate = 0;",
+    ),
+    # 3) 时钟推进 + 阻尼振荡包络
+    (
+        '''      if (playhead === clipLength) {
+        playing = false;
+        play.textContent = "播放";
+      }
+    }''',
+        '''      if (playhead === clipLength) {
+        playing = false;
+        play.textContent = "播放";
+      }
+    }
+    clock = (clock + dt) % 3600;
+    const pokeAge = clock - pokeAt;
+    pokeAmp = pokeAge >= 0 && pokeAge < 2.4
+      ? Math.min(1, pokeAge * 15) * Math.exp(-pokeAge * 2.4) * Math.cos(pokeAge * 6.5) : 0;''',
+    ),
+    # 4) 着色器时间改用独立时钟，演出结束后仍持续微动
+    (
+        "render(poseOverride || cameraAt(playhead), weights, playhead, intro, wave);",
+        "render(poseOverride || cameraAt(playhead), weights, clock, intro, wave);",
+    ),
+    # 5) 不再停帧
+    (
+        '''    if (playing || (themeOverride && elapsed < data.fadeSeconds)) schedule();
+    else lastFrame = null;''',
+        "    schedule();",
+    ),
+    # 6) 待机时限帧到约 30fps，省电
+    (
+        '''  function animate(now) {
+    nextFrame = null;
+    try {''',
+        '''  function animate(now) {
+    nextFrame = null;
+    if (!playing && now - idleGate < 33) { schedule(); return; }
+    idleGate = now;
+    try {''',
+    ),
+    # 7) 每帧上传冲击波参数
+    (
+        "      if (pass === particles) {\n        gl.uniform1f(pass.u.u_pixel_scale,",
+        "      if (pass === particles) {\n"
+        "        gl.uniform2f(pass.u.u_poke, pokeX, pokeY);\n"
+        "        gl.uniform1f(pass.u.u_poke_amp, pokeAmp);\n"
+        "        gl.uniform1f(pass.u.u_aspect, aspect);\n"
+        "        gl.uniform1f(pass.u.u_fog_near, 13.5);\n"
+        "        gl.uniform1f(pass.u.u_fog_far, 33);\n"
+        "        gl.uniform1f(pass.u.u_pixel_scale,",
+    ),
+    # 8) 点击记录 NDC 坐标
+    (
+        '  window.addEventListener("resize", schedule);',
+        '''  canvas.addEventListener("pointerdown", (event) => {
+    const rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    pokeX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    pokeY = 1 - ((event.clientY - rect.top) / rect.height) * 2;
+    pokeAt = clock;
+  }, { passive: true });
+
+  window.addEventListener("resize", schedule);''',
+    ),
+]
+
+
+def apply_fx(src):
+    """把特效补丁逐条落到源码上，任何一处锚点丢失都立即报错。"""
+    for i, (old, new) in enumerate(FX_SHADER):
+        if old not in src:
+            raise SystemExit("shader 补丁 #%d 锚点未找到：%r" % (i, old[:70]))
+        src = src.replace(old, new, 1)
+    for i, (old, new) in enumerate(FX_RUNTIME):
+        if old not in src:
+            raise SystemExit("运行时补丁 #%d 锚点未找到：%r" % (i, old[:70]))
+        src = src.replace(old, new, 1)
+    return src
+
+
+def main():
+    if not os.path.exists(ORIG):
+        print("缺少重建源 %s，请从仓库恢复" % os.path.basename(ORIG), file=sys.stderr)
+        return 1
+    src = io.open(ORIG, encoding="utf-8").read()
+
+    if 'id="wish-layer"' in src:
+        print("重建源已包含注入内容，请检查 %s" % os.path.basename(ORIG), file=sys.stderr)
+        return 1
+
+    # 1) 样式
+    if "  </style>" not in src:
+        print("找不到 </style>", file=sys.stderr)
+        return 1
+    src = src.replace("  </style>", CSS + "  </style>", 1)
+
+    # 2) CTA 按钮（插在 status 之前，随 controls 面板一起显示）
+    anchor = '<p class="status" id="status"></p>'
+    if anchor not in src:
+        print("找不到 status 节点", file=sys.stderr)
+        return 1
+    src = src.replace(anchor, CTA + anchor, 1)
+
+    # 3) 卡片层 + 面板 + 提示条（插在 </main> 之后）
+    if "</main>" not in src:
+        print("找不到 </main>", file=sys.stderr)
+        return 1
+    i = src.index("</main>") + len("</main>")
+    src = src[:i] + "\n" + PANEL + src[i:]
+
+    # 4) 脚本（插在 </body> 之前）
+    if "</body>" not in src:
+        print("找不到 </body>", file=sys.stderr)
+        return 1
+    j = src.index("</body>")
+    src = src[:j] + JS + src[j:]
+
+    # 5) 特效：待机微动 / 点击冲击波 / 深度雾
+    src = apply_fx(src)
+
+    io.open(TARGET, "w", encoding="utf-8", newline="").write(src)
+    print("已生成 index.html，大小 %.2f MB" % (len(src.encode("utf-8")) / 1048576.0))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
