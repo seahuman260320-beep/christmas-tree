@@ -53,6 +53,7 @@ CSS = """
       display: flex; align-items: center; justify-content: center; gap: 5px;
       transition: background .3s, border-color .3s, box-shadow .3s }
     .wish-cta::before { content: "\\270E"; font-size: .92em }
+    .clean-cta::before { content: "\\1F3AC"; font-size: .84em }
     .wish-cta:hover { background: #ffb34726; border-color: #ffd98a66 }
     .wish-cta.hint { animation: wish-hint 2.6s ease-in-out 3 }
     @keyframes wish-hint {
@@ -114,9 +115,41 @@ CSS = """
     /* 音乐首次载入时：按钮变暗 + 均衡器先亮起来，表示正在取那 3.4 MB */
     #music.loading { cursor: progress; opacity: .65 }
     #music.loading .eq { display: inline-flex }
+
+    /* ===================== 净屏观赏 =====================
+       录屏时把所有 UI 收干净，只留树、祝福卡与题字。
+       入口在控制面板，出口是右上角浮动的「退出观赏」，也可按 P / Esc。 */
+    body.clean-mode #controls,
+    body.clean-mode #wish-layer,
+    body.clean-mode #wishPanel,
+    body.clean-mode #wishToast { display: none !important }
+    #cleanExit { position: fixed; top: max(14px, env(safe-area-inset-top)); right: 14px;
+      z-index: 9; display: flex; align-items: center; gap: 7px; padding: 9px 15px;
+      border-radius: 999px; border: 1px solid #ffffff33; background: #0c0c10cc;
+      color: #e9dcc4; font: inherit; font-size: .76rem; letter-spacing: .06em;
+      cursor: pointer; opacity: 0; pointer-events: none;
+      transition: opacity .45s ease;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px) }
+    #cleanExit::before { content: "\\2715"; font-size: .9em; opacity: .7 }
+    body.clean-mode #cleanExit { opacity: .8; pointer-events: auto }
+    body.clean-mode #cleanExit:hover { opacity: 1 }
+
+    /* ===================== 照片上树 =====================
+       按钮与「挂一句祝福」并排，省下一行面板高度。 */
+    .cta-row { display: flex; width: 100%; gap: 6px }
+    .cta-row .wish-cta { width: auto; flex: 1 1 0; min-width: 0 }
+    .photo-cta::before { content: "\\1F4F7"; font-size: .84em }
+    .photo-clear { width: 100%; color: #efc4b2; background: #ff8a5c14; border-color: #ffc0a83d }
+    .photo-clear::before { content: "\\2715"; font-size: .78em }
+    .photo-clear:hover { background: #ff8a5c26; border-color: #ffc0a866 }
 """
 
-CTA = """      <button id="wishToggle" type="button" class="wish-cta">挂一句祝福</button>
+CTA = """      <div class="cta-row">
+        <button id="wishToggle" type="button" class="wish-cta">挂一句祝福</button>
+        <button id="photoToggle" type="button" class="wish-cta photo-cta">挂张照片</button>
+      </div>
+      <button id="photoClear" type="button" class="wish-cta photo-clear" hidden>把照片取下来</button>
+      <button id="cleanToggle" type="button" class="wish-cta clean-cta">净屏观赏</button>
       """
 
 PANEL = """
@@ -145,6 +178,8 @@ PANEL = """
     <span id="wishToastText"></span>
     <button type="button" id="wishCopy">复制链接</button>
   </div>
+  <button id="cleanExit" type="button">退出观赏</button>
+  <input id="photoInput" type="file" accept="image/*" multiple hidden>
 """
 
 JS = """
@@ -539,6 +574,10 @@ JS = """
       clearTimeout(toastTimer);
       toastTimer = setTimeout(function () { toast.hidden = true; }, hold || 4200);
     }
+    // 给「照片上树」模块复用的提示条，省得再写一套
+    window.__treeToast = function (message, hold) {
+      showToast(message, null, hold || 3600);
+    };
     copyBtn.addEventListener("click", function () {
       if (!toastWish) return;
       var url = shareURL(toastWish);
@@ -616,6 +655,160 @@ JS = """
       var w = readShared();
       if (w) takeShared(w);
     });
+  })();
+
+  /* ===================== 净屏观赏 =====================
+     把控制栏、祝福入口、挂卡全部收掉，只留树与画面，方便录屏。
+     退出：右上角浮动按钮 / 键盘 P / Esc。
+     顺手在观赏态下加一条 3 秒无操作就淡出光标的行为，录屏更干净。 */
+  (function () {
+    "use strict";
+    var body = document.body;
+    var enter = document.getElementById("cleanToggle");
+    var exit = document.getElementById("cleanExit");
+    if (!enter || !exit) return;
+    var idleTimer = 0;
+
+    function setClean(on) {
+      body.classList.toggle("clean-mode", on);
+      if (on) {
+        armIdleHide();
+      } else {
+        clearTimeout(idleTimer);
+        body.style.cursor = "";
+      }
+    }
+
+    function armIdleHide() {
+      clearTimeout(idleTimer);
+      body.style.cursor = "";
+      idleTimer = setTimeout(function () {
+        if (body.classList.contains("clean-mode")) body.style.cursor = "none";
+      }, 3000);
+    }
+
+    enter.addEventListener("click", function () { setClean(true); });
+    exit.addEventListener("click", function () { setClean(false); });
+
+    document.addEventListener("keydown", function (e) {
+      var tag = (e.target && e.target.tagName) || "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "p" || e.key === "P") {
+        setClean(!body.classList.contains("clean-mode"));
+      } else if (e.key === "Escape") {
+        setClean(false);
+      }
+    });
+
+    document.addEventListener("pointermove", function () {
+      if (body.classList.contains("clean-mode")) armIdleHide();
+    });
+  })();
+
+  /* ===================== 照片上树 =====================
+     照片用 Canvas 缩到 720px 再转 JPEG，塞进 localStorage 也就百来 KB。
+     真正的上树在 3D 那边（window.__treePhoto），这里只管取图、压缩、存档。 */
+  (function () {
+    "use strict";
+    var KEY = "tree_photos_v1", MAX = 4;
+    var toggle = document.getElementById("photoToggle");
+    var clearBtn = document.getElementById("photoClear");
+    var input = document.getElementById("photoInput");
+    if (!toggle || !input) return;
+
+    var saved = [];
+    try {
+      var raw = localStorage.getItem(KEY);
+      var arr = raw ? JSON.parse(raw) : [];
+      if (Array.isArray(arr)) saved = arr.slice(-MAX);
+    } catch (e) { saved = []; }
+
+    function say(message, hold) {
+      if (window.__treeToast) window.__treeToast(message, hold);
+    }
+    function persist() {
+      try {
+        if (saved.length) localStorage.setItem(KEY, JSON.stringify(saved));
+        else localStorage.removeItem(KEY);
+      } catch (e) {}
+    }
+    function syncClear() {
+      if (clearBtn) clearBtn.hidden = saved.length === 0;
+    }
+    function mount(url) {
+      return new Promise(function (resolve) {
+        var img = new Image();
+        img.onload = function () {
+          if (window.__treePhoto) window.__treePhoto.add(img);
+          resolve(true);
+        };
+        img.onerror = function () { resolve(false); };
+        img.src = url;
+      });
+    }
+    // 走 FileReader 而不是 blob URL：页面 CSP 的 img-src 只放行 data:
+    function shrink(file) {
+      return new Promise(function (resolve) {
+        var reader = new FileReader();
+        reader.onerror = function () { resolve(null); };
+        reader.onload = function () {
+          var img = new Image();
+          img.onerror = function () { resolve(null); };
+          img.onload = function () {
+            var limit = 720;
+            var scale = Math.min(1, limit / Math.max(img.width, img.height));
+            var w = Math.max(1, Math.round(img.width * scale));
+            var h = Math.max(1, Math.round(img.height * scale));
+            var canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+            try { resolve(canvas.toDataURL("image/jpeg", 0.84)); }
+            catch (e) { resolve(null); }
+          };
+          img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+      });
+    }
+
+    toggle.addEventListener("click", function () {
+      if (!window.__treePhoto) { say("这个浏览器跑不了 3D，照片暂时挂不上去"); return; }
+      input.click();
+    });
+
+    if (clearBtn) clearBtn.addEventListener("click", function () {
+      saved = [];
+      persist();
+      if (window.__treePhoto) window.__treePhoto.clear();
+      syncClear();
+      say("照片已从树上取下来");
+    });
+
+    input.addEventListener("change", function () {
+      var files = Array.prototype.slice.call(input.files || []).slice(0, MAX);
+      input.value = "";
+      if (!files.length) return;
+      var queue = Promise.resolve();
+      files.forEach(function (file) {
+        queue = queue.then(function () {
+          return shrink(file).then(function (url) {
+            if (!url) return null;
+            saved.push(url);
+            if (saved.length > MAX) saved = saved.slice(-MAX);
+            return mount(url);
+          });
+        });
+      });
+      queue.then(function () {
+        persist();
+        syncClear();
+        say(saved.length >= MAX ? "树上已经 4 张了，再加会换掉最早那张" : "照片挂上树了");
+      });
+    });
+
+    syncClear();
+    saved.forEach(function (url) { mount(url); });
   })();
   </script>
 """
@@ -770,6 +963,367 @@ def apply_fx(src):
     for i, (old, new) in enumerate(FX_RUNTIME):
         if old not in src:
             raise SystemExit("运行时补丁 #%d 锚点未找到：%r" % (i, old[:70]))
+        src = src.replace(old, new, 1)
+    return src
+
+
+# ======================================================================
+# 树顶心形灯
+# 树顶那颗五角星是 kind 9 的单个大点精灵，粒子数据是离线烘焙的。这里不动
+# 15.7 万个烘焙顶点，只在运行时往顶点缓冲末尾追加一个 kind 15 的粒子，
+# 再在像素着色器里给它一个心形轮廓（隐式曲线 (x²+y²-1)³-x²y³ 的零等值面）。
+# ======================================================================
+CROWN_FN = (
+    "vec3 heart_emission(vec2 point_coord, float time) {\\n"
+    "    vec2 p = vec2(point_coord.x, -point_coord.y) * 1.62;\\n"
+    "    float g = p.x * p.x + p.y * p.y - 1.0;\\n"
+    "    float shape = g * g * g - p.x * p.x * p.y * p.y * p.y;\\n"
+    "    float w = max(fwidth(shape), 1e-5);\\n"
+    "    float sd = shape / w;\\n"
+    "    float cover = 1.0 - smoothstep(-0.85, 0.85, sd);\\n"
+    "    // 精灵是方的：所有外溢辉光都要在方框内收干净，否则会露出一个方框\\n"
+    "    float inside = 1.0 - smoothstep(1.18, 1.58, length(p));\\n"
+    "    float core = exp(-dot(p, p) * 1.6);\\n"
+    "    float rim = exp(-max(-sd, 0.0) * 0.45) * cover;\\n"
+    "    vec3 rose = vec3(2.15, 1.02, 1.12);\\n"
+    "    vec3 gold = vec3(3.05, 1.90, 0.98);\\n"
+    "    vec3 body = mix(rose, gold, clamp(p.y * 0.5 + 0.55, 0.0, 1.0))\\n"
+    "              * (cover * 0.74 + rim * 0.72);\\n"
+    "    body += vec3(3.2, 2.5, 1.9) * cover * core * 0.45;\\n"
+    "    float halo = exp(-max(sd, 0.0) / 20.0) * (1.0 - cover) * 0.50 * inside;\\n"
+    "    vec3 glow = vec3(1.42, 0.80, 0.66) * halo;\\n"
+    "    float pulse = 0.90 + 0.10 * sin(time * 1.35);\\n"
+    "    vec3 warm = (body + glow) * inside;\\n"
+    "    float lum = dot(warm, vec3(0.22, 0.70, 0.08));\\n"
+    "    vec3 silver = lum * vec3(0.96, 1.02, 1.16);\\n"
+    "    vec3 frost = lum * mix(vec3(0.42, 0.86, 1.45), vec3(0.85, 1.02, 1.25), core);\\n"
+    "    vec3 jade = warm * vec3(0.80, 1.02, 0.84);\\n"
+    "    vec3 champagne = lum * vec3(1.18, 1.02, 0.80);\\n"
+    "    return theme_color(silver, frost, jade, champagne, warm) * pulse;\\n"
+    "}\\n"
+)
+
+CROWN_SHADER = [
+    # 顶点：精灵尺寸与上限，和五角星同一档
+    (
+        "if (kind == 9) sz *= 1.6;",
+        "if (kind == 9) sz *= 1.6;\\n    if (kind == 15) sz *= 1.62;",
+    ),
+    (
+        "float max_size = (kind == 9) ? 153.6 :",
+        "float max_size = (kind == 9 || kind == 15) ? 153.6 :",
+    ),
+    # 顶点：跟着开场一起长出来
+    (
+        "    v_color = in_color;",
+        "    v_color = in_color;\\n"
+        "    if (kind == 15) v_color *= smoothstep(.50, .92, u_intro);",
+    ),
+    # 像素：心形发光函数（锚点用像素着色器独有的注释，避免和顶点着色器撞车）
+    (
+        "// Unit five-point star: outer radius 0.83, inner/outer ratio 0.46.",
+        CROWN_FN + "// Unit five-point star: outer radius 0.83, inner/outer ratio 0.46.",
+    ),
+    # 像素：kind 15 走心形分支（和五角星一样吃深度雾）
+    (
+        "float rr = dot(p,p);",
+        "float rr = dot(p,p);\\n"
+        "    if (v_kind == 15) {\\n"
+        "        frag = vec4((v_color * heart_emission(p, u_time))\\n"
+        "            * mix(1.0, .58, v_fog) * u_scene_scale, 1.0);\\n"
+        "        return;\\n"
+        "    }",
+    ),
+]
+
+CROWN_RUNTIME = [
+    # 1) 半精度打包 + 追加心形粒子（x,y,z, r,g,b, size, phase, kind, speed）
+    (
+        "  function shader(type, source) {",
+        "  // ---- 树顶心形灯：往粒子缓冲末尾补一个 kind 15 的点 ----\n"
+        "  function half(value) {\n"
+        "    const sign = value < 0 ? 1 : 0;\n"
+        "    const v = Math.abs(value);\n"
+        "    if (!v) return sign << 15;\n"
+        "    const exponent = Math.floor(Math.log2(v));\n"
+        "    const e = exponent + 15;\n"
+        "    if (e <= 0) return sign << 15;\n"
+        "    if (e >= 31) return (sign << 15) | 0x7bff;\n"
+        "    const m = Math.round((v / Math.pow(2, exponent) - 1) * 1024);\n"
+        "    return (sign << 15) | ((m >= 1024 ? e + 1 : e) << 10) | (m & 1023);\n"
+        "  }\n"
+        "  const CROWN = (() => {\n"
+        "    const spec = [[0, 0, 11.05, 1.0, .60, .66, 1.0, .40, 15, 0]];\n"
+        "    const bytes = new Uint8Array(spec.length * 20);\n"
+        "    const view = new DataView(bytes.buffer);\n"
+        "    spec.forEach((vertex, index) => {\n"
+        "      for (let slot = 0; slot < 10; slot += 1) {\n"
+        "        view.setUint16(index * 20 + slot * 2, half(vertex[slot]), true);\n"
+        "      }\n"
+        "    });\n"
+        "    return bytes;\n"
+        "  })();\n"
+        "  const CROWN_COUNT = CROWN.length / 20;\n"
+        "  function withCrown(vertices) {\n"
+        "    const out = new Uint8Array(vertices.length + CROWN.length);\n"
+        "    out.set(vertices, 0);\n"
+        "    out.set(CROWN, vertices.length);\n"
+        "    return out;\n"
+        "  }\n"
+        "\n"
+        "  function shader(type, source) {",
+    ),
+    # 2) 上传时带上补的那一个点
+    (
+        "    particleVao = geometry(particles, decode(data.particles), [",
+        "    particleVao = geometry(particles, withCrown(decode(data.particles)), [",
+    ),
+    # 3) 绘制数量同步 +1
+    (
+        "        gl.drawArrays(gl.POINTS, 0, data.particleCount);",
+        "        gl.drawArrays(gl.POINTS, 0, data.particleCount + CROWN_COUNT);",
+    ),
+]
+
+
+def apply_crown(src):
+    for i, (old, new) in enumerate(CROWN_SHADER):
+        if old not in src:
+            raise SystemExit("心形灯 shader 补丁 #%d 锚点未找到：%r" % (i, old[:70]))
+        src = src.replace(old, new, 1)
+    for i, (old, new) in enumerate(CROWN_RUNTIME):
+        if old not in src:
+            raise SystemExit("心形灯运行时补丁 #%d 锚点未找到：%r" % (i, old[:70]))
+        src = src.replace(old, new, 1)
+    return src
+
+
+# ======================================================================
+# 照片上树
+# 树上挂照片走独立的一趟绘制：每张照片一个带贴图的四边形，绕树轴公转、
+# 朝相机做 billboard，挂点带一点钟摆式摆动。画在粒子/光带之后、泛光提取
+# 之前，所以亮部会自然吃到一层辉光。
+# ======================================================================
+PHOTO_VS = (
+    "#version 300 es\\n"
+    "precision highp float;\\n"
+    "in vec2 in_pos;\\n"
+    "uniform mat4 u_mvp;\\n"
+    "uniform vec3 u_center, u_right, u_up;\\n"
+    "uniform vec2 u_half;\\n"
+    "uniform float u_time, u_phase, u_alpha;\\n"
+    "out vec2 v_uv;\\n"
+    "void main() {\\n"
+    "    float swing = 0.055 * sin(u_time * 0.85 + u_phase);\\n"
+    "    float c = cos(swing), s = sin(swing);\\n"
+    "    vec2 q = mat2(c, s, -s, c) * in_pos * mix(0.88, 1.0, u_alpha);\\n"
+    "    vec3 world = u_center + u_right * (q.x * u_half.x) + u_up * (q.y * u_half.y);\\n"
+    "    gl_Position = u_mvp * vec4(world, 1.0);\\n"
+    "    v_uv = vec2(in_pos.x * 0.5 + 0.5, (0.5 - in_pos.y) / 2.5);\\n"
+    "}"
+)
+
+PHOTO_FS = (
+    "#version 300 es\\n"
+    "precision highp float;\\n"
+    "uniform sampler2D u_photo;\\n"
+    "uniform float u_time, u_phase, u_alpha, u_scene_scale;\\n"
+    "in vec2 v_uv;\\n"
+    "out vec4 frag;\\n"
+    "void main() {\\n"
+    "    float strip = 0.5 / 2.5;\\n"
+    "    // 卡片上方那段留白画成挂绳，照片才像挂在树上而不是浮着\\n"
+    "    if (v_uv.y < strip) {\\n"
+    "        float t = v_uv.y / strip;\\n"
+    "        float line = 1.0 - smoothstep(0.014, 0.034, abs(v_uv.x - 0.5));\\n"
+    "        vec3 cord = vec3(2.00, 1.55, 0.92) * (0.35 + 0.65 * t);\\n"
+    "        frag = vec4(cord * u_scene_scale, line * 0.92 * u_alpha);\\n"
+    "        return;\\n"
+    "    }\\n"
+    "    float cv = (v_uv.y - strip) / (1.0 - strip);\\n"
+    "    vec2 p = vec2(v_uv.x * 2.0 - 1.0, cv * 2.0 - 1.0);\\n"
+    "    vec2 a = abs(p);\\n"
+    "    float r = 0.13;\\n"
+    "    float d = length(max(a - (1.0 - r), 0.0))\\n"
+    "            + min(max(a.x, a.y) - (1.0 - r), 0.0) - r;\\n"
+    "    float mask = 1.0 - smoothstep(-0.008, 0.008, d);\\n"
+    "    vec3 src = pow(max(texture(u_photo, vec2(v_uv.x, cv)).rgb, vec3(0.0)), vec3(0.92)) * 1.06;\\n"
+    "    // 场景是 HDR + 1-exp() 色调映射：先取反函数，照片才不会被压平变色\\n"
+    "    vec3 tex = -log(max(vec3(1.0) - clamp(src, 0.0, 0.92), vec3(0.02))) / 0.9;\\n"
+    "    vec3 gold = vec3(1.75, 1.22, 0.66);\\n"
+    "    float border = smoothstep(-0.075, -0.030, d) * mask;\\n"
+    "    vec3 col = mix(tex, gold, border * 0.92);\\n"
+    "    vec2 pin = vec2(p.x * 1.6, (p.y + 1.0) * 3.2);\\n"
+    "    col += vec3(1.45, 1.10, 0.68) * exp(-dot(pin, pin) * 12.0) * 0.8;\\n"
+    "    float halo = exp(-max(d, 0.0) * 8.0) * (1.0 - mask) * 0.34;\\n"
+    "    col += gold * halo;\\n"
+    "    float alpha = clamp(mask + halo * 0.9, 0.0, 1.0) * u_alpha;\\n"
+    "    frag = vec4(col * u_scene_scale, alpha);\\n"
+    "}"
+)
+
+PHOTO_RUNTIME = [
+    # 1) 着色器源码塞进 data.shaders，共用 program() 的编译路径
+    (
+        '  const data = JSON.parse(document.getElementById("scene-data").textContent);',
+        '  const data = JSON.parse(document.getElementById("scene-data").textContent);\n'
+        '  data.shaders.PHOTO_VS = "%s";\n'
+        '  data.shaders.PHOTO_FS = "%s";' % (PHOTO_VS, PHOTO_FS),
+    ),
+    # 2) 句柄声明
+    (
+        "  let particles, ribbon, extract, blur, composite;",
+        "  let particles, ribbon, extract, blur, composite, photo;",
+    ),
+    (
+        "  let particleVao, ribbonVao, extractVao, blurVao, compositeVao;",
+        "  let particleVao, ribbonVao, extractVao, blurVao, compositeVao, photoVao;",
+    ),
+    # 3) 照片管线：程序 + 单位四边形（上边贴挂点，向下垂）
+    (
+        """    composite = program("QUAD_VS", "COMPOSITE_FS", [
+      "u_scene", "u_bloom", "u_bloom_strength", "u_exposure", "u_aspect", "u_scene_scale", themeUniform,
+    ]);""",
+        """    composite = program("QUAD_VS", "COMPOSITE_FS", [
+      "u_scene", "u_bloom", "u_bloom_strength", "u_exposure", "u_aspect", "u_scene_scale", themeUniform,
+    ]);
+    photo = program("PHOTO_VS", "PHOTO_FS", [
+      "u_mvp", "u_time", "u_center", "u_right", "u_up", "u_half", "u_phase", "u_alpha",
+      "u_photo", "u_scene_scale",
+    ]);
+    photoVao = geometry(photo, new Float32Array([-1, 0.5, 1, 0.5, -1, -2, 1, -2]),
+      [["in_pos", 2]], gl.FLOAT, 4);""",
+    ),
+    # 4) 贴图单元固定用 2，避开合成那一趟的 0/1
+    (
+        "    gl.uniform1f(composite.u.u_exposure, data.exposure);",
+        "    gl.uniform1f(composite.u.u_exposure, data.exposure);\n"
+        "    gl.useProgram(photo.p);\n"
+        "    gl.uniform1i(photo.u.u_photo, 2);",
+    ),
+    # 5) 照片的状态、贴图、绘制与对外接口
+    (
+        "  function render(pose, weights, time, intro, wave) {",
+        """  // ---- 照片上树 ----
+  const photoItems = [];
+  const photoRight = [0, 0, 0], photoUp = [0, 0, 0];
+  let photoClock = 0;
+
+  // 树是个锥体：z=0.5 处半径约 3.6，到 z=9.5 收成尖
+  function coneRadius(z) {
+    return 3.62 * Math.max(0.02, 1 - (z - 0.5) / 9);
+  }
+
+  function relayoutPhotos() {
+    const total = photoItems.length;
+    const step = Math.PI * 2 / Math.max(total, 3);
+    photoItems.forEach((item, index) => {
+      const f = total === 1 ? 0.40 : index / (total - 1);
+      item.z = 6.9 - f * 2.9;
+      item.angle = -1.2 + index * step;
+      item.phase = index * 1.63;
+    });
+  }
+
+  function photoTexture(image) {
+    const texture = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return texture;
+  }
+
+  function drawPhotos(mvp, time, pose) {
+    if (!photoItems.length || !photo) return;
+    const yaw = pose[1], pitch = pose[2];
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    const cp = Math.cos(pitch), sp = Math.sin(pitch);
+    photoRight[0] = -sy; photoRight[1] = cy; photoRight[2] = 0;
+    photoUp[0] = -sp * cy; photoUp[1] = -sp * sy; photoUp[2] = cp;
+
+    gl.useProgram(photo.p);
+    gl.uniformMatrix4fv(photo.u.u_mvp, false, mvp);
+    gl.uniform1f(photo.u.u_time, time);
+    gl.uniform1f(photo.u.u_scene_scale, radianceScale);
+    gl.uniform3fv(photo.u.u_right, photoRight);
+    gl.uniform3fv(photo.u.u_up, photoUp);
+    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.bindVertexArray(photoVao);
+    const spin = time * 0.065;
+    // 没有深度缓冲，就自己按投影 w 从远到近排一遍，近的盖住远的
+    const queue = photoItems.map((item) => {
+      const theta = item.angle + spin;
+      const radius = coneRadius(item.z) * 0.94 + 0.42;
+      const x = Math.cos(theta) * radius, y = Math.sin(theta) * radius, z = item.z;
+      const w = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
+      return { item, x, y, z, w };
+    }).sort((a, b) => b.w - a.w);
+    for (const entry of queue) {
+      const item = entry.item;
+      const alpha = clamp((time - item.born) / 0.9, 0, 1);
+      item.alpha = alpha * alpha * (3 - 2 * alpha);
+      gl.uniform3f(photo.u.u_center, entry.x, entry.y, entry.z);
+      gl.uniform2f(photo.u.u_half, item.halfW, item.halfH);
+      gl.uniform1f(photo.u.u_phase, item.phase);
+      gl.uniform1f(photo.u.u_alpha, Math.max(item.alpha, 0.001));
+      bindTexture(item.texture, 2);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  window.__treePhoto = {
+    add(image) {
+      if (photoItems.length >= 4) {
+        const oldest = photoItems.shift();
+        gl.deleteTexture(oldest.texture);
+      }
+      const width = image.naturalWidth || image.width || 1;
+      const height = image.naturalHeight || image.height || 1;
+      const ratio = width / Math.max(1, height);
+      const cap = 0.86;
+      const halfW = ratio >= 1 ? cap : cap * ratio;
+      const halfH = ratio >= 1 ? cap / ratio : cap;
+      photoItems.push({
+        texture: photoTexture(image), halfW, halfH,
+        z: 0, angle: 0, phase: 0, born: photoClock, alpha: 0,
+      });
+      relayoutPhotos();
+      schedule();
+      return photoItems.length;
+    },
+    count() { return photoItems.length; },
+    clear() {
+      for (const item of photoItems) gl.deleteTexture(item.texture);
+      photoItems.length = 0;
+      schedule();
+    },
+  };
+
+  function render(pose, weights, time, intro, wave) {""",
+    ),
+    # 6) 主循环里插入照片绘制（粒子/光带之后，泛光提取之前）
+    (
+        """    gl.disable(gl.BLEND);
+    drawTo(a);""",
+        """    photoClock = time;
+    drawPhotos(mvp, time, pose);
+    gl.disable(gl.BLEND);
+    drawTo(a);""",
+    ),
+]
+
+
+def apply_photo(src):
+    for i, (old, new) in enumerate(PHOTO_RUNTIME):
+        if old not in src:
+            raise SystemExit("照片补丁 #%d 锚点未找到：%r" % (i, old[:70]))
         src = src.replace(old, new, 1)
     return src
 
@@ -972,10 +1526,14 @@ def main():
     # 5) 特效：待机微动 / 点击冲击波 / 深度雾
     src = apply_fx(src)
 
-    # 6) 背景音乐重写
+    # 6) 树顶心形灯 + 照片上树
+    src = apply_crown(src)
+    src = apply_photo(src)
+
+    # 7) 背景音乐重写
     src = apply_music(src)
 
-    # 7) 放开 CSP。原文是 default-src 'none'，页面被禁止发起任何网络请求，
+    # 8) 放开 CSP。原文是 default-src 'none'，页面被禁止发起任何网络请求，
     #    bgm.m4a 会被直接拦掉。这里只为同源媒体和 fetch 开口子，其余保持原样。
     csp_old = 'img-src data:">'
     csp_new = 'img-src data:; connect-src \'self\'; media-src \'self\'">'
