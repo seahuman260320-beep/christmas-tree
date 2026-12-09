@@ -777,160 +777,23 @@ def apply_fx(src):
 # 这里换成 54 BPM 的氛围曲：8 小节和声进行、锯齿波叠加经低通做 pad、
 # 稀疏钟琴点缀、程序生成卷积混响制造空间，不使用任何儿歌旋律。
 # =====================================================================
-MUSIC_START = '    // Jingle Bells 副歌，单位 = 八分音符'
+MUSIC_START = '    let ctx = null, master = null, playing = false, timer = null;'
+
 MUSIC_END = ('      if (!document.hidden) { loopStart = ctx.currentTime + 0.12; '
              'idx = 0; pump(); }\n    });\n  })();')
 
-MUSIC_JS = '''    /* ---------- 氛围背景音乐 ---------- */
-    // 54 BPM，4/4，8 小节循环。进行：I - vi - IV - V - I - iii - IV - V
-    // 刻意不写主旋律：只有和声铺底 + 低音 + 稀疏钟琴，避免儿歌感
-    const BPM = 54, BEAT = 60 / BPM, BAR = BEAT * 4;
-    const CHORDS = [
-      { pad: ["C4", "E4", "G4", "B4"], bass: "C2", bell: ["G5", "E5", "C6"] },
-      { pad: ["A3", "C4", "E4", "G4"], bass: "A1", bell: ["E5", "C6", "A5"] },
-      { pad: ["F3", "A3", "C4", "E4"], bass: "F1", bell: ["A5", "F5", "C6"] },
-      { pad: ["G3", "B3", "D4", "F4"], bass: "G1", bell: ["D5", "B5", "G5"] },
-      { pad: ["C4", "E4", "G4", "B4"], bass: "C2", bell: ["C6", "G5", "E6"] },
-      { pad: ["E3", "G3", "B3", "D4"], bass: "E2", bell: ["B5", "G5", "D6"] },
-      { pad: ["F3", "A3", "C4", "E4"], bass: "F1", bell: ["A5", "C6", "F5"] },
-      { pad: ["G3", "B3", "D4", "F4"], bass: "G1", bell: ["D5", "G5", "B5"] },
-    ];
-    const BELL_AT = [0.5, 2.15, 3.4];   // 钟琴落在小节内的拍位，刻意不均匀
+MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 ---------- */
+    // 音源来自 B 站 BV1VG411676U（AAC-LC 196 kbps / 44.1 kHz / 立体声 / 142.4 s）。
+    // 原曲首尾各有淡入淡出，直接 loop 会周期性掉一次音量，所以先裁到实测稳态
+    // 区间 [0.38s, 139.76s]，再在接缝处做 20 ms 等功率交叉淡化，交给
+    // AudioBufferSourceNode 原生 loop 完成采样级无缝循环。
+    const SRC = "bgm.m4a";
+    const TRIM = [0.38, 139.76];
+    const XFADE = 0.02;
+    const VOL = 0.5;
 
-    // 原文件的 FREQ 表只覆盖 2~6 八度，低音需要 A1/F1/G1，这里自己解析音名
-    const STEP = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
-    function hz(name) {
-      const m = /^([A-G])([#b]?)(-?\\d)$/.exec(name);
-      if (!m) return 0;
-      const acc = m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0;
-      const note = (parseInt(m[3], 10) + 1) * 12 + STEP[m[1]] + acc;
-      return 440 * Math.pow(2, (note - 69) / 12);
-    }
-
-    let dry = null, wet = null;
-
-    function buildTimeline() {
-      const list = [];
-      CHORDS.forEach((c, i) => {
-        const t = i * BAR;
-        // pad 时长溢出到下一小节，让和声自然叠化而不是硬切
-        list.push({ t: t, kind: "pad", notes: c.pad, dur: BAR * 1.25, g: 0.16 });
-        list.push({ t: t, kind: "bass", notes: [c.bass], dur: BAR * 0.9, g: 0.45 });
-        c.bell.forEach((n, k) => {
-          list.push({
-            t: t + BELL_AT[k] * BEAT, kind: "bell", notes: [n],
-            dur: 3.2 - k * 0.45, g: k === 0 ? 0.14 : 0.1,
-          });
-        });
-      });
-      list.sort((x, y) => x.t - y.t);
-      return { list, len: CHORDS.length * BAR };
-    }
-
-    // 每个和弦音用两只锯齿波微失谐叠加，经低通得到暗色弦乐质感
-    function padVoice(e, when) {
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, when);
-      g.gain.exponentialRampToValueAtTime(e.g, when + Math.min(1.8, e.dur * 0.35));
-      g.gain.exponentialRampToValueAtTime(e.g * 0.72, when + e.dur * 0.62);
-      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
-      g.connect(dry); g.connect(wet);
-
-      const lp = ctx.createBiquadFilter();
-      lp.type = "lowpass"; lp.Q.value = 0.7;
-      lp.frequency.setValueAtTime(760, when);
-      lp.frequency.linearRampToValueAtTime(1650, when + e.dur * 0.45);
-      lp.frequency.linearRampToValueAtTime(820, when + e.dur);
-      lp.connect(g);
-
-      const per = 1 / (e.notes.length * 2);
-      e.notes.forEach((name, i) => {
-        [-6, 6].forEach((dt) => {
-          const o = ctx.createOscillator();
-          o.type = "sawtooth";
-          o.frequency.value = hz(name);
-          o.detune.value = dt + i * 1.2;
-          const og = ctx.createGain();
-          og.gain.value = per;
-          o.connect(og); og.connect(lp);
-          o.start(when); o.stop(when + e.dur + 0.1);
-        });
-      });
-    }
-
-    // 低音：基频 + 弱八度，保证小音箱也听得到；不进混响，避免浑浊
-    function bassVoice(e, when) {
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0.0001, when);
-      g.gain.exponentialRampToValueAtTime(e.g, when + 0.35);
-      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
-      g.connect(dry);
-
-      [[1, 1], [2, 0.3]].forEach((pair) => {
-        const o = ctx.createOscillator();
-        o.type = pair[0] === 1 ? "sine" : "triangle";
-        o.frequency.value = hz(e.notes[0]) * pair[0];
-        const og = ctx.createGain();
-        og.gain.value = pair[1];
-        o.connect(og); og.connect(g);
-        o.start(when); o.stop(when + e.dur + 0.05);
-      });
-    }
-
-    // 钟琴：1 : 2.76 : 5.4 三个泛音，高次泛音衰减更快，接近钢片琴音色
-    function bellVoice(e, when) {
-      const g = ctx.createGain();
-      g.gain.setValueAtTime(0, when);
-      g.gain.linearRampToValueAtTime(e.g, when + 0.003);
-      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
-      g.connect(dry); g.connect(wet);
-
-      [[1, 1], [2.76, 0.38], [5.4, 0.14]].forEach((pair, i) => {
-        const o = ctx.createOscillator();
-        o.type = "sine";
-        o.frequency.value = hz(e.notes[0]) * pair[0];
-        const og = ctx.createGain();
-        og.gain.setValueAtTime(0, when);
-        og.gain.linearRampToValueAtTime(pair[1], when + 0.003);
-        og.gain.exponentialRampToValueAtTime(0.0001, when + e.dur * (1 - i * 0.26));
-        o.connect(og); og.connect(g);
-        o.start(when); o.stop(when + e.dur + 0.05);
-      });
-    }
-
-    function voice(e, when) {
-      if (e.kind === "pad") padVoice(e, when);
-      else if (e.kind === "bass") bassVoice(e, when);
-      else bellVoice(e, when);
-    }
-
-    // 程序生成脉冲响应：噪声乘指数衰减包络，免去任何音频文件
-    function makeIR(seconds, decay) {
-      const rate = ctx.sampleRate;
-      const len = Math.max(1, Math.floor(rate * seconds));
-      const buf = ctx.createBuffer(2, len, rate);
-      for (let ch = 0; ch < 2; ch++) {
-        const d = buf.getChannelData(ch);
-        for (let i = 0; i < len; i++) {
-          const x = i / len;
-          d[i] = (Math.random() * 2 - 1) * Math.pow(1 - x, decay);
-        }
-      }
-      return buf;
-    }
-
-    function pump() {
-      if (!playing || !ev.length) return;
-      const now = ctx.currentTime;
-      if (loopStart + loopLen < now) { loopStart = now + 0.08; idx = 0; }
-      while (loopStart + ev[idx].t < now + 0.25) {
-        // 单个音符出错不能拖垮整条调度链
-        try { voice(ev[idx], loopStart + ev[idx].t); } catch (err) {}
-        idx++;
-        if (idx >= ev.length) { idx = 0; loopStart += loopLen; }
-      }
-      timer = setTimeout(pump, 80);
-    }
+    let ctx = null, master = null, playing = false;
+    let buf = null, node = null, fetching = null, userOff = false, armed = false;
 
     function setUI(on) {
       btn.classList.toggle("on", on);
@@ -938,60 +801,156 @@ MUSIC_JS = '''    /* ---------- 氛围背景音乐 ---------- */
       btn.setAttribute("aria-pressed", String(on));
     }
 
-    btn.addEventListener("click", () => {
-      if (!ctx) {
-        ctx = new AC();
-        master = ctx.createGain();
-        master.gain.value = 0;
-
-        dry = ctx.createGain(); dry.gain.value = 0.72;
-        wet = ctx.createGain(); wet.gain.value = 0.55;
-
-        const conv = ctx.createConvolver();
-        conv.buffer = makeIR(3.6, 2.4);
-
-        // 混响通道单独压高频，否则尾音发刺
-        const wetLP = ctx.createBiquadFilter();
-        wetLP.type = "lowpass"; wetLP.frequency.value = 4200; wetLP.Q.value = 0.5;
-
-        const tone = ctx.createBiquadFilter();
-        tone.type = "lowpass"; tone.frequency.value = 9500; tone.Q.value = 0.5;
-
-        dry.connect(master);
-        wet.connect(wetLP); wetLP.connect(conv); conv.connect(master);
-        master.connect(tone); tone.connect(ctx.destination);
-
-        const tl = buildTimeline(); ev = tl.list; loopLen = tl.len;
-
-        // 调试钩子：控制台可用它挂 AnalyserNode 检查电平
-        window.__bgm = { get ctx() { return ctx; }, get master() { return master; } };
-      }
-      if (ctx.state === "suspended") ctx.resume();
-      playing = !playing;
+    function fadeMaster(v, sec) {
       const now = ctx.currentTime;
       master.gain.cancelScheduledValues(now);
       master.gain.setValueAtTime(master.gain.value, now);
-      if (playing) {
-        master.gain.linearRampToValueAtTime(0.95, now + 1.2);
-        loopStart = now + 0.12; idx = 0;
-        pump();
-      } else {
-        master.gain.linearRampToValueAtTime(0, now + 0.5);
-        clearTimeout(timer);
+      master.gain.linearRampToValueAtTime(v, now + sec);
+    }
+
+    // 裁掉首尾留白，把末尾 XFADE 段等功率叠回开头，得到首尾连续的循环体
+    function buildLoop(src) {
+      const sr = src.sampleRate, nch = src.numberOfChannels;
+      const s0 = Math.floor(TRIM[0] * sr);
+      const s1 = Math.min(src.length, Math.floor(TRIM[1] * sr));
+      const xf = Math.floor(XFADE * sr);
+      const len = s1 - s0 - xf;
+      const out = ctx.createBuffer(nch, len, sr);
+      for (let c = 0; c < nch; c++) {
+        const s = src.getChannelData(c), o = out.getChannelData(c);
+        for (let i = 0; i < len; i++) o[i] = s[s0 + i];
+        for (let i = 0; i < xf; i++) {
+          const a = (i / xf) * Math.PI / 2;
+          o[i] = s[s0 + i] * Math.sin(a) + s[s1 - xf + i] * Math.cos(a);
+        }
       }
-      setUI(playing);
+      return out;
+    }
+
+    function ensureCtx() {
+      if (ctx) return ctx;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = 0;
+      master.connect(ctx.destination);
+      // 调试钩子：控制台可用它挂 AnalyserNode 检查电平
+      window.__bgm = {
+        get ctx() { return ctx; },
+        get master() { return master; },
+        get buffer() { return buf; },
+        get playing() { return playing; },
+        get node() { return node; },
+      };
+      return ctx;
+    }
+
+    function load() {
+      if (buf) return Promise.resolve(buf);
+      if (fetching) return fetching;
+      fetching = fetch(SRC, { credentials: "same-origin" })
+        .then((r) => {
+          if (!r.ok) throw new Error(SRC + " HTTP " + r.status);
+          return r.arrayBuffer();
+        })
+        .then((ab) => ctx.decodeAudioData(ab))
+        .then((d) => (buf = buildLoop(d)))
+        .catch((err) => {
+          fetching = null;
+          console.warn("[bgm] 载入失败:", err && err.message);
+          throw err;
+        });
+      return fetching;
+    }
+
+    function start(sec) {
+      if (!buf || playing) return false;
+      if (ctx.state === "suspended") ctx.resume();
+      node = ctx.createBufferSource();
+      node.buffer = buf;
+      node.loop = true;
+      node.connect(master);
+      node.start(0);
+      playing = true;
+      fadeMaster(VOL, sec === undefined ? 2.4 : sec);
+      setUI(true);
+      return true;
+    }
+
+    function stop(sec) {
+      if (!playing) return;
+      playing = false;
+      const wait = sec === undefined ? 0.7 : sec;
+      fadeMaster(0, wait);
+      const dead = node;
+      node = null;
+      if (dead) setTimeout(() => { try { dead.stop(); } catch (e) {} }, wait * 1000 + 120);
+      setUI(false);
+    }
+
+    // 浏览器要求音频在用户手势之后才能出声。这里先直接 resume 起播
+    // （已与站点建立交互的浏览器会放行），同时把手势兜底挂在整份文档上：
+    // 用户第一次点击或按键就起播，不必专门去点音乐按钮。
+    function arm() {
+      if (armed) return;
+      armed = true;
+      ["pointerdown", "keydown", "touchstart"].forEach((t) =>
+        document.addEventListener(t, onGesture, { capture: true, passive: true }));
+    }
+
+    function disarm() {
+      if (!armed) return;
+      armed = false;
+      ["pointerdown", "keydown", "touchstart"].forEach((t) =>
+        document.removeEventListener(t, onGesture, { capture: true }));
+    }
+
+    function onGesture(e) {
+      // 点的是音乐按钮本身，交给按钮的 click 处理，避免开了又立刻关掉
+      const t = e && e.target;
+      if (t && t.closest && t.closest("#music")) { disarm(); return; }
+      disarm();
+      if (userOff || playing) return;
+      ctx.resume().then(() => { if (!userOff && !playing) start(2.4); }).catch(() => {});
+    }
+
+    function autostart() {
+      ensureCtx();
+      load().then(() => {
+        arm();          // resume() 在无手势时可能永远 pending，兜底必须先挂上
+        ctx.resume().then(() => {
+          disarm();
+          if (!userOff && !playing) start(3.2);
+        }).catch(() => {});
+      }).catch(() => setUI(false));
+    }
+
+    btn.addEventListener("click", () => {
+      ensureCtx();
+      if (playing) { userOff = true; stop(); return; }
+      userOff = false;
+      ctx.resume();
+      if (buf) start(0.9);
+      else load().then(() => start(0.9)).catch(() => {});
     });
 
+    // 切到后台就挂起，回来接着放，不会因为时间轴空转而跳段
     document.addEventListener("visibilitychange", () => {
       if (!ctx || !playing) return;
-      clearTimeout(timer);
-      if (!document.hidden) { loopStart = ctx.currentTime + 0.12; idx = 0; pump(); }
+      if (document.hidden) ctx.suspend();
+      else ctx.resume();
     });
+
+    // 等首屏渲染完再拉音频，避免和 4.3 MB 的页面抢带宽
+    (function schedule() {
+      const go = () => setTimeout(autostart, 150);
+      if (document.readyState === "complete") go();
+      else window.addEventListener("load", go, { once: true });
+    })();
   })();'''
 
 
 def apply_music(src):
-    """整块替换背景音乐，从 MELODY 定义一直到 IIFE 结尾。"""
+    """整块替换背景音乐引擎，从变量声明一直到 IIFE 结尾。"""
     start = src.find(MUSIC_START)
     if start < 0:
         raise SystemExit("音乐补丁：找不到 MELODY 起始锚点")
@@ -1006,6 +965,9 @@ def apply_music(src):
 def main():
     if not os.path.exists(ORIG):
         print("缺少重建源 %s，请从仓库恢复" % os.path.basename(ORIG), file=sys.stderr)
+        return 1
+    if not os.path.exists(os.path.join(HERE, "bgm.m4a")):
+        print("缺少 bgm.m4a，背景音乐无法载入", file=sys.stderr)
         return 1
     src = io.open(ORIG, encoding="utf-8").read()
 
@@ -1045,6 +1007,15 @@ def main():
 
     # 6) 背景音乐重写
     src = apply_music(src)
+
+    # 7) 放开 CSP。原文是 default-src 'none'，页面被禁止发起任何网络请求，
+    #    bgm.m4a 会被直接拦掉。这里只为同源媒体和 fetch 开口子，其余保持原样。
+    csp_old = 'img-src data:">'
+    csp_new = 'img-src data:; connect-src \'self\'; media-src \'self\'">'
+    if src.count(csp_old) != 1:
+        print("CSP 锚点异常：命中 %d 次" % src.count(csp_old), file=sys.stderr)
+        return 1
+    src = src.replace(csp_old, csp_new, 1)
 
     io.open(TARGET, "w", encoding="utf-8", newline="").write(src)
     print("已生成 index.html，大小 %.2f MB" % (len(src.encode("utf-8")) / 1048576.0))

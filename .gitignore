@@ -2,3 +2,4 @@
 .chrome-tmp/
 *.log
 .DS_Store
+_tmp/
