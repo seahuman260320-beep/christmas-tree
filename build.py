@@ -110,6 +110,10 @@ CSS = """
     }
     @media (prefers-reduced-motion: reduce) {
       .wish-card, .wish-inner, .wish-cta.hint { animation: none !important } }
+
+    /* 音乐首次载入时：按钮变暗 + 均衡器先亮起来，表示正在取那 3.4 MB */
+    #music.loading { cursor: progress; opacity: .65 }
+    #music.loading .eq { display: inline-flex }
 """
 
 CTA = """      <button id="wishToggle" type="button" class="wish-cta">挂一句祝福</button>
@@ -793,7 +797,7 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
     const VOL = 0.5;
 
     let ctx = null, master = null, playing = false;
-    let buf = null, node = null, fetching = null, userOff = false, armed = false;
+    let buf = null, node = null, fetching = null, busy = false;
 
     function setUI(on) {
       btn.classList.toggle("on", on);
@@ -887,50 +891,20 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
       setUI(false);
     }
 
-    // 浏览器要求音频在用户手势之后才能出声。这里先直接 resume 起播
-    // （已与站点建立交互的浏览器会放行），同时把手势兜底挂在整份文档上：
-    // 用户第一次点击或按键就起播，不必专门去点音乐按钮。
-    function arm() {
-      if (armed) return;
-      armed = true;
-      ["pointerdown", "keydown", "touchstart"].forEach((t) =>
-        document.addEventListener(t, onGesture, { capture: true, passive: true }));
-    }
-
-    function disarm() {
-      if (!armed) return;
-      armed = false;
-      ["pointerdown", "keydown", "touchstart"].forEach((t) =>
-        document.removeEventListener(t, onGesture, { capture: true }));
-    }
-
-    function onGesture(e) {
-      // 点的是音乐按钮本身，交给按钮的 click 处理，避免开了又立刻关掉
-      const t = e && e.target;
-      if (t && t.closest && t.closest("#music")) { disarm(); return; }
-      disarm();
-      if (userOff || playing) return;
-      ctx.resume().then(() => { if (!userOff && !playing) start(2.4); }).catch(() => {});
-    }
-
-    function autostart() {
-      ensureCtx();
-      load().then(() => {
-        arm();          // resume() 在无手势时可能永远 pending，兜底必须先挂上
-        ctx.resume().then(() => {
-          disarm();
-          if (!userOff && !playing) start(3.2);
-        }).catch(() => {});
-      }).catch(() => setUI(false));
-    }
-
+    // 默认关闭：页面打开时不发起任何音频请求，那 3.4 MB 只在用户第一次点
+    // 音乐按钮时才取。首次点击要等 fetch + decode，按钮进入 loading 态
+    // （均衡器先亮起来），免得点击看起来没反应。
     btn.addEventListener("click", () => {
       ensureCtx();
-      if (playing) { userOff = true; stop(); return; }
-      userOff = false;
-      ctx.resume();
-      if (buf) start(0.9);
-      else load().then(() => start(0.9)).catch(() => {});
+      if (playing) { stop(); return; }
+      if (busy) return;
+      if (buf) { start(0.9); return; }
+      busy = true;
+      btn.classList.add("loading");
+      load()
+        .then(() => start(0.9))
+        .catch(() => {})
+        .then(() => { busy = false; btn.classList.remove("loading"); });
     });
 
     // 切到后台就挂起，回来接着放，不会因为时间轴空转而跳段
@@ -939,13 +913,6 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
       if (document.hidden) ctx.suspend();
       else ctx.resume();
     });
-
-    // 等首屏渲染完再拉音频，避免和 4.3 MB 的页面抢带宽
-    (function schedule() {
-      const go = () => setTimeout(autostart, 150);
-      if (document.readyState === "complete") go();
-      else window.addEventListener("load", go, { once: true });
-    })();
   })();'''
 
 
