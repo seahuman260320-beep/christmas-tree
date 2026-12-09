@@ -575,6 +575,239 @@ def apply_fx(src):
     return src
 
 
+# =====================================================================
+# 背景音乐重写
+# 原版是 Jingle Bells 副歌（136 BPM 儿歌，lead 为 triangle+sine，pad 每
+# 0.44 秒只发一个单音，全程无混响），与星空玫瑰金的画面气质冲突。
+# 这里换成 54 BPM 的氛围曲：8 小节和声进行、锯齿波叠加经低通做 pad、
+# 稀疏钟琴点缀、程序生成卷积混响制造空间，不使用任何儿歌旋律。
+# =====================================================================
+MUSIC_START = '    // Jingle Bells 副歌，单位 = 八分音符'
+MUSIC_END = ('      if (!document.hidden) { loopStart = ctx.currentTime + 0.12; '
+             'idx = 0; pump(); }\n    });\n  })();')
+
+MUSIC_JS = '''    /* ---------- 氛围背景音乐 ---------- */
+    // 54 BPM，4/4，8 小节循环。进行：I - vi - IV - V - I - iii - IV - V
+    // 刻意不写主旋律：只有和声铺底 + 低音 + 稀疏钟琴，避免儿歌感
+    const BPM = 54, BEAT = 60 / BPM, BAR = BEAT * 4;
+    const CHORDS = [
+      { pad: ["C4", "E4", "G4", "B4"], bass: "C2", bell: ["G5", "E5", "C6"] },
+      { pad: ["A3", "C4", "E4", "G4"], bass: "A1", bell: ["E5", "C6", "A5"] },
+      { pad: ["F3", "A3", "C4", "E4"], bass: "F1", bell: ["A5", "F5", "C6"] },
+      { pad: ["G3", "B3", "D4", "F4"], bass: "G1", bell: ["D5", "B5", "G5"] },
+      { pad: ["C4", "E4", "G4", "B4"], bass: "C2", bell: ["C6", "G5", "E6"] },
+      { pad: ["E3", "G3", "B3", "D4"], bass: "E2", bell: ["B5", "G5", "D6"] },
+      { pad: ["F3", "A3", "C4", "E4"], bass: "F1", bell: ["A5", "C6", "F5"] },
+      { pad: ["G3", "B3", "D4", "F4"], bass: "G1", bell: ["D5", "G5", "B5"] },
+    ];
+    const BELL_AT = [0.5, 2.15, 3.4];   // 钟琴落在小节内的拍位，刻意不均匀
+
+    // 原文件的 FREQ 表只覆盖 2~6 八度，低音需要 A1/F1/G1，这里自己解析音名
+    const STEP = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+    function hz(name) {
+      const m = /^([A-G])([#b]?)(-?\\d)$/.exec(name);
+      if (!m) return 0;
+      const acc = m[2] === "#" ? 1 : m[2] === "b" ? -1 : 0;
+      const note = (parseInt(m[3], 10) + 1) * 12 + STEP[m[1]] + acc;
+      return 440 * Math.pow(2, (note - 69) / 12);
+    }
+
+    let dry = null, wet = null;
+
+    function buildTimeline() {
+      const list = [];
+      CHORDS.forEach((c, i) => {
+        const t = i * BAR;
+        // pad 时长溢出到下一小节，让和声自然叠化而不是硬切
+        list.push({ t: t, kind: "pad", notes: c.pad, dur: BAR * 1.25, g: 0.16 });
+        list.push({ t: t, kind: "bass", notes: [c.bass], dur: BAR * 0.9, g: 0.45 });
+        c.bell.forEach((n, k) => {
+          list.push({
+            t: t + BELL_AT[k] * BEAT, kind: "bell", notes: [n],
+            dur: 3.2 - k * 0.45, g: k === 0 ? 0.14 : 0.1,
+          });
+        });
+      });
+      list.sort((x, y) => x.t - y.t);
+      return { list, len: CHORDS.length * BAR };
+    }
+
+    // 每个和弦音用两只锯齿波微失谐叠加，经低通得到暗色弦乐质感
+    function padVoice(e, when) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(e.g, when + Math.min(1.8, e.dur * 0.35));
+      g.gain.exponentialRampToValueAtTime(e.g * 0.72, when + e.dur * 0.62);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
+      g.connect(dry); g.connect(wet);
+
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass"; lp.Q.value = 0.7;
+      lp.frequency.setValueAtTime(760, when);
+      lp.frequency.linearRampToValueAtTime(1650, when + e.dur * 0.45);
+      lp.frequency.linearRampToValueAtTime(820, when + e.dur);
+      lp.connect(g);
+
+      const per = 1 / (e.notes.length * 2);
+      e.notes.forEach((name, i) => {
+        [-6, 6].forEach((dt) => {
+          const o = ctx.createOscillator();
+          o.type = "sawtooth";
+          o.frequency.value = hz(name);
+          o.detune.value = dt + i * 1.2;
+          const og = ctx.createGain();
+          og.gain.value = per;
+          o.connect(og); og.connect(lp);
+          o.start(when); o.stop(when + e.dur + 0.1);
+        });
+      });
+    }
+
+    // 低音：基频 + 弱八度，保证小音箱也听得到；不进混响，避免浑浊
+    function bassVoice(e, when) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.exponentialRampToValueAtTime(e.g, when + 0.35);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
+      g.connect(dry);
+
+      [[1, 1], [2, 0.3]].forEach((pair) => {
+        const o = ctx.createOscillator();
+        o.type = pair[0] === 1 ? "sine" : "triangle";
+        o.frequency.value = hz(e.notes[0]) * pair[0];
+        const og = ctx.createGain();
+        og.gain.value = pair[1];
+        o.connect(og); og.connect(g);
+        o.start(when); o.stop(when + e.dur + 0.05);
+      });
+    }
+
+    // 钟琴：1 : 2.76 : 5.4 三个泛音，高次泛音衰减更快，接近钢片琴音色
+    function bellVoice(e, when) {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, when);
+      g.gain.linearRampToValueAtTime(e.g, when + 0.003);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + e.dur);
+      g.connect(dry); g.connect(wet);
+
+      [[1, 1], [2.76, 0.38], [5.4, 0.14]].forEach((pair, i) => {
+        const o = ctx.createOscillator();
+        o.type = "sine";
+        o.frequency.value = hz(e.notes[0]) * pair[0];
+        const og = ctx.createGain();
+        og.gain.setValueAtTime(0, when);
+        og.gain.linearRampToValueAtTime(pair[1], when + 0.003);
+        og.gain.exponentialRampToValueAtTime(0.0001, when + e.dur * (1 - i * 0.26));
+        o.connect(og); og.connect(g);
+        o.start(when); o.stop(when + e.dur + 0.05);
+      });
+    }
+
+    function voice(e, when) {
+      if (e.kind === "pad") padVoice(e, when);
+      else if (e.kind === "bass") bassVoice(e, when);
+      else bellVoice(e, when);
+    }
+
+    // 程序生成脉冲响应：噪声乘指数衰减包络，免去任何音频文件
+    function makeIR(seconds, decay) {
+      const rate = ctx.sampleRate;
+      const len = Math.max(1, Math.floor(rate * seconds));
+      const buf = ctx.createBuffer(2, len, rate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        for (let i = 0; i < len; i++) {
+          const x = i / len;
+          d[i] = (Math.random() * 2 - 1) * Math.pow(1 - x, decay);
+        }
+      }
+      return buf;
+    }
+
+    function pump() {
+      if (!playing || !ev.length) return;
+      const now = ctx.currentTime;
+      if (loopStart + loopLen < now) { loopStart = now + 0.08; idx = 0; }
+      while (loopStart + ev[idx].t < now + 0.25) {
+        // 单个音符出错不能拖垮整条调度链
+        try { voice(ev[idx], loopStart + ev[idx].t); } catch (err) {}
+        idx++;
+        if (idx >= ev.length) { idx = 0; loopStart += loopLen; }
+      }
+      timer = setTimeout(pump, 80);
+    }
+
+    function setUI(on) {
+      btn.classList.toggle("on", on);
+      btn.classList.toggle("off", !on);
+      btn.setAttribute("aria-pressed", String(on));
+    }
+
+    btn.addEventListener("click", () => {
+      if (!ctx) {
+        ctx = new AC();
+        master = ctx.createGain();
+        master.gain.value = 0;
+
+        dry = ctx.createGain(); dry.gain.value = 0.72;
+        wet = ctx.createGain(); wet.gain.value = 0.55;
+
+        const conv = ctx.createConvolver();
+        conv.buffer = makeIR(3.6, 2.4);
+
+        // 混响通道单独压高频，否则尾音发刺
+        const wetLP = ctx.createBiquadFilter();
+        wetLP.type = "lowpass"; wetLP.frequency.value = 4200; wetLP.Q.value = 0.5;
+
+        const tone = ctx.createBiquadFilter();
+        tone.type = "lowpass"; tone.frequency.value = 9500; tone.Q.value = 0.5;
+
+        dry.connect(master);
+        wet.connect(wetLP); wetLP.connect(conv); conv.connect(master);
+        master.connect(tone); tone.connect(ctx.destination);
+
+        const tl = buildTimeline(); ev = tl.list; loopLen = tl.len;
+
+        // 调试钩子：控制台可用它挂 AnalyserNode 检查电平
+        window.__bgm = { get ctx() { return ctx; }, get master() { return master; } };
+      }
+      if (ctx.state === "suspended") ctx.resume();
+      playing = !playing;
+      const now = ctx.currentTime;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(master.gain.value, now);
+      if (playing) {
+        master.gain.linearRampToValueAtTime(0.95, now + 1.2);
+        loopStart = now + 0.12; idx = 0;
+        pump();
+      } else {
+        master.gain.linearRampToValueAtTime(0, now + 0.5);
+        clearTimeout(timer);
+      }
+      setUI(playing);
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!ctx || !playing) return;
+      clearTimeout(timer);
+      if (!document.hidden) { loopStart = ctx.currentTime + 0.12; idx = 0; pump(); }
+    });
+  })();'''
+
+
+def apply_music(src):
+    """整块替换背景音乐，从 MELODY 定义一直到 IIFE 结尾。"""
+    start = src.find(MUSIC_START)
+    if start < 0:
+        raise SystemExit("音乐补丁：找不到 MELODY 起始锚点")
+    end = src.find(MUSIC_END, start)
+    if end < 0:
+        raise SystemExit("音乐补丁：找不到 IIFE 结束锚点")
+    end += len(MUSIC_END)
+    return src[:start] + MUSIC_JS + src[end:]
+
+
+
 def main():
     if not os.path.exists(ORIG):
         print("缺少重建源 %s，请从仓库恢复" % os.path.basename(ORIG), file=sys.stderr)
@@ -614,6 +847,9 @@ def main():
 
     # 5) 特效：待机微动 / 点击冲击波 / 深度雾
     src = apply_fx(src)
+
+    # 6) 背景音乐重写
+    src = apply_music(src)
 
     io.open(TARGET, "w", encoding="utf-8", newline="").write(src)
     print("已生成 index.html，大小 %.2f MB" % (len(src.encode("utf-8")) / 1048576.0))
