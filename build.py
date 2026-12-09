@@ -968,137 +968,6 @@ def apply_fx(src):
 
 
 # ======================================================================
-# 树顶心形灯
-# 树顶那颗五角星是 kind 9 的单个大点精灵，粒子数据是离线烘焙的。这里不动
-# 15.7 万个烘焙顶点，只在运行时往顶点缓冲末尾追加一个 kind 15 的粒子，
-# 再在像素着色器里给它一个心形轮廓（隐式曲线 (x²+y²-1)³-x²y³ 的零等值面）。
-# ======================================================================
-CROWN_FN = (
-    "vec3 heart_emission(vec2 point_coord, float time) {\\n"
-    "    vec2 p = vec2(point_coord.x, -point_coord.y) * 1.62;\\n"
-    "    float g = p.x * p.x + p.y * p.y - 1.0;\\n"
-    "    float shape = g * g * g - p.x * p.x * p.y * p.y * p.y;\\n"
-    "    float w = max(fwidth(shape), 1e-5);\\n"
-    "    float sd = shape / w;\\n"
-    "    float cover = 1.0 - smoothstep(-0.85, 0.85, sd);\\n"
-    "    // 精灵是方的：所有外溢辉光都要在方框内收干净，否则会露出一个方框\\n"
-    "    float inside = 1.0 - smoothstep(1.18, 1.58, length(p));\\n"
-    "    float core = exp(-dot(p, p) * 1.6);\\n"
-    "    float rim = exp(-max(-sd, 0.0) * 0.45) * cover;\\n"
-    "    vec3 rose = vec3(2.15, 1.02, 1.12);\\n"
-    "    vec3 gold = vec3(3.05, 1.90, 0.98);\\n"
-    "    vec3 body = mix(rose, gold, clamp(p.y * 0.5 + 0.55, 0.0, 1.0))\\n"
-    "              * (cover * 0.74 + rim * 0.72);\\n"
-    "    body += vec3(3.2, 2.5, 1.9) * cover * core * 0.45;\\n"
-    "    float halo = exp(-max(sd, 0.0) / 20.0) * (1.0 - cover) * 0.50 * inside;\\n"
-    "    vec3 glow = vec3(1.42, 0.80, 0.66) * halo;\\n"
-    "    float pulse = 0.90 + 0.10 * sin(time * 1.35);\\n"
-    "    vec3 warm = (body + glow) * inside;\\n"
-    "    float lum = dot(warm, vec3(0.22, 0.70, 0.08));\\n"
-    "    vec3 silver = lum * vec3(0.96, 1.02, 1.16);\\n"
-    "    vec3 frost = lum * mix(vec3(0.42, 0.86, 1.45), vec3(0.85, 1.02, 1.25), core);\\n"
-    "    vec3 jade = warm * vec3(0.80, 1.02, 0.84);\\n"
-    "    vec3 champagne = lum * vec3(1.18, 1.02, 0.80);\\n"
-    "    return theme_color(silver, frost, jade, champagne, warm) * pulse;\\n"
-    "}\\n"
-)
-
-CROWN_SHADER = [
-    # 顶点：精灵尺寸与上限，和五角星同一档
-    (
-        "if (kind == 9) sz *= 1.6;",
-        "if (kind == 9) sz *= 1.6;\\n    if (kind == 15) sz *= 1.62;",
-    ),
-    (
-        "float max_size = (kind == 9) ? 153.6 :",
-        "float max_size = (kind == 9 || kind == 15) ? 153.6 :",
-    ),
-    # 顶点：跟着开场一起长出来
-    (
-        "    v_color = in_color;",
-        "    v_color = in_color;\\n"
-        "    if (kind == 15) v_color *= smoothstep(.50, .92, u_intro);",
-    ),
-    # 像素：心形发光函数（锚点用像素着色器独有的注释，避免和顶点着色器撞车）
-    (
-        "// Unit five-point star: outer radius 0.83, inner/outer ratio 0.46.",
-        CROWN_FN + "// Unit five-point star: outer radius 0.83, inner/outer ratio 0.46.",
-    ),
-    # 像素：kind 15 走心形分支（和五角星一样吃深度雾）
-    (
-        "float rr = dot(p,p);",
-        "float rr = dot(p,p);\\n"
-        "    if (v_kind == 15) {\\n"
-        "        frag = vec4((v_color * heart_emission(p, u_time))\\n"
-        "            * mix(1.0, .58, v_fog) * u_scene_scale, 1.0);\\n"
-        "        return;\\n"
-        "    }",
-    ),
-]
-
-CROWN_RUNTIME = [
-    # 1) 半精度打包 + 追加心形粒子（x,y,z, r,g,b, size, phase, kind, speed）
-    (
-        "  function shader(type, source) {",
-        "  // ---- 树顶心形灯：往粒子缓冲末尾补一个 kind 15 的点 ----\n"
-        "  function half(value) {\n"
-        "    const sign = value < 0 ? 1 : 0;\n"
-        "    const v = Math.abs(value);\n"
-        "    if (!v) return sign << 15;\n"
-        "    const exponent = Math.floor(Math.log2(v));\n"
-        "    const e = exponent + 15;\n"
-        "    if (e <= 0) return sign << 15;\n"
-        "    if (e >= 31) return (sign << 15) | 0x7bff;\n"
-        "    const m = Math.round((v / Math.pow(2, exponent) - 1) * 1024);\n"
-        "    return (sign << 15) | ((m >= 1024 ? e + 1 : e) << 10) | (m & 1023);\n"
-        "  }\n"
-        "  const CROWN = (() => {\n"
-        "    const spec = [[0, 0, 11.05, 1.0, .60, .66, 1.0, .40, 15, 0]];\n"
-        "    const bytes = new Uint8Array(spec.length * 20);\n"
-        "    const view = new DataView(bytes.buffer);\n"
-        "    spec.forEach((vertex, index) => {\n"
-        "      for (let slot = 0; slot < 10; slot += 1) {\n"
-        "        view.setUint16(index * 20 + slot * 2, half(vertex[slot]), true);\n"
-        "      }\n"
-        "    });\n"
-        "    return bytes;\n"
-        "  })();\n"
-        "  const CROWN_COUNT = CROWN.length / 20;\n"
-        "  function withCrown(vertices) {\n"
-        "    const out = new Uint8Array(vertices.length + CROWN.length);\n"
-        "    out.set(vertices, 0);\n"
-        "    out.set(CROWN, vertices.length);\n"
-        "    return out;\n"
-        "  }\n"
-        "\n"
-        "  function shader(type, source) {",
-    ),
-    # 2) 上传时带上补的那一个点
-    (
-        "    particleVao = geometry(particles, decode(data.particles), [",
-        "    particleVao = geometry(particles, withCrown(decode(data.particles)), [",
-    ),
-    # 3) 绘制数量同步 +1
-    (
-        "        gl.drawArrays(gl.POINTS, 0, data.particleCount);",
-        "        gl.drawArrays(gl.POINTS, 0, data.particleCount + CROWN_COUNT);",
-    ),
-]
-
-
-def apply_crown(src):
-    for i, (old, new) in enumerate(CROWN_SHADER):
-        if old not in src:
-            raise SystemExit("心形灯 shader 补丁 #%d 锚点未找到：%r" % (i, old[:70]))
-        src = src.replace(old, new, 1)
-    for i, (old, new) in enumerate(CROWN_RUNTIME):
-        if old not in src:
-            raise SystemExit("心形灯运行时补丁 #%d 锚点未找到：%r" % (i, old[:70]))
-        src = src.replace(old, new, 1)
-    return src
-
-
-# ======================================================================
 # 照片上树
 # 树上挂照片走独立的一趟绘制：每张照片一个带贴图的四边形，绕树轴公转、
 # 朝相机做 billboard，挂点带一点钟摆式摆动。画在粒子/光带之后、泛光提取
@@ -1353,10 +1222,27 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
     let ctx = null, master = null, playing = false;
     let buf = null, node = null, fetching = null, busy = false;
 
+    // 按钮里「音乐」那三个字是文本节点。首次点击要等 3.4 MB 下载 + 解码，
+    // 之前只有一个变暗的按钮，看不出在动，用户会以为点坏了。这里借这个
+    // 文本节点直接显示百分比，再配合 CSS 的均衡器动画，等待就有了进度。
+    let labelNode = null;
+    for (let i = 0; i < btn.childNodes.length; i += 1) {
+      const n = btn.childNodes[i];
+      if (n.nodeType === 3 && n.nodeValue.trim()) labelNode = n;
+    }
+    const LABEL = labelNode ? labelNode.nodeValue : "音乐";
+    function setLabel(text) { if (labelNode) labelNode.nodeValue = text; }
+    function setProgress(ratio) {
+      // 后台预取不碰按钮文案，只有用户点了按钮（busy）才显示进度
+      if (!busy) return;
+      setLabel("载入 " + Math.min(99, Math.max(1, Math.round(ratio * 100))) + "%");
+    }
+
     function setUI(on) {
       btn.classList.toggle("on", on);
       btn.classList.toggle("off", !on);
       btn.setAttribute("aria-pressed", String(on));
+      if (on) setLabel(LABEL);
     }
 
     function fadeMaster(v, sec) {
@@ -1376,7 +1262,9 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
       const out = ctx.createBuffer(nch, len, sr);
       for (let c = 0; c < nch; c++) {
         const s = src.getChannelData(c), o = out.getChannelData(c);
-        for (let i = 0; i < len; i++) o[i] = s[s0 + i];
+        // 整段搬运用 subarray + set 走内存拷贝。原来的逐样本 for 循环要跑
+        // 1200 万次，主线程被 3D 渲染抢着的时候能拖好几秒，点击就像没反应。
+        o.set(s.subarray(s0, s0 + len));
         for (let i = 0; i < xf; i++) {
           const a = (i / xf) * Math.PI / 2;
           o[i] = s[s0 + i] * Math.sin(a) + s[s1 - xf + i] * Math.cos(a);
@@ -1402,17 +1290,56 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
       return ctx;
     }
 
+    // 带进度的下载：0~85% 是网络，85% 之后是解码与裁切
+    function readBody(res) {
+      const total = Number(res.headers.get("content-length")) || 0;
+      if (!res.body || !res.body.getReader) return res.arrayBuffer();
+      const reader = res.body.getReader();
+      const chunks = [];
+      let got = 0;
+      return (function next() {
+        return reader.read().then((step) => {
+          if (step.done) {
+            const all = new Uint8Array(got);
+            let at = 0;
+            for (let i = 0; i < chunks.length; i += 1) {
+              all.set(chunks[i], at);
+              at += chunks[i].length;
+            }
+            return all.buffer;
+          }
+          chunks.push(step.value);
+          got += step.value.length;
+          if (total) setProgress((got / total) * 0.85);
+          return next();
+        });
+      })();
+    }
+
     function load() {
       if (buf) return Promise.resolve(buf);
       if (fetching) return fetching;
-      fetching = fetch(SRC, { credentials: "same-origin" })
+      setProgress(0.02);
+      // 网络卡住时 30 秒后放弃，否则 busy 会一直挂住，再点也没用
+      const ctrl = new AbortController();
+      const cut = setTimeout(() => ctrl.abort(), 30000);
+      fetching = fetch(SRC, { credentials: "same-origin", signal: ctrl.signal })
         .then((r) => {
           if (!r.ok) throw new Error(SRC + " HTTP " + r.status);
-          return r.arrayBuffer();
+          return readBody(r);
         })
-        .then((ab) => ctx.decodeAudioData(ab))
-        .then((d) => (buf = buildLoop(d)))
+        .then((ab) => {
+          clearTimeout(cut);
+          setProgress(0.88);
+          return ctx.decodeAudioData(ab);
+        })
+        .then((d) => {
+          setProgress(0.96);
+          buf = buildLoop(d);
+          return buf;
+        })
         .catch((err) => {
+          clearTimeout(cut);
           fetching = null;
           console.warn("[bgm] 载入失败:", err && err.message);
           throw err;
@@ -1445,20 +1372,53 @@ MUSIC_JS = '''    /* ---------- 背景音乐：Jingle Bells 真实录音 -------
       setUI(false);
     }
 
-    // 默认关闭：页面打开时不发起任何音频请求，那 3.4 MB 只在用户第一次点
-    // 音乐按钮时才取。首次点击要等 fetch + decode，按钮进入 loading 态
-    // （均衡器先亮起来），免得点击看起来没反应。
+    // iOS Safari 只在用户手势里放行声音。这里同步建 ctx、resume，再播一个
+    // 静音 buffer 把音频会话解锁，后面异步取回来的音频才出得来声。
+    function unlock() {
+      const silent = ctx.createBuffer(1, 1, 22050);
+      const src = ctx.createBufferSource();
+      src.buffer = silent;
+      src.connect(ctx.destination);
+      src.start(0);
+      if (ctx.state === "suspended") ctx.resume();
+    }
+
+    // 默认静音，但首屏稳定后在空闲时悄悄把音频取回来解码好（省流模式除外）。
+    // 这样用户真去点按钮时几乎立刻出声；万一预取还没完，点击就走 loading
+    // 进度条那条路，不至于看起来像没反应。
+    function warmUp() {
+      const c = navigator.connection || navigator.mozConnection;
+      if (c && (c.saveData || /(^|-)2g$/.test(c.effectiveType || ""))) return;
+      ensureCtx();
+      load().catch(() => {});
+    }
+    if (window.requestIdleCallback) {
+      requestIdleCallback(() => { setTimeout(warmUp, 800); }, { timeout: 5000 });
+    } else {
+      setTimeout(warmUp, 2200);
+    }
+
     btn.addEventListener("click", () => {
       ensureCtx();
+      unlock();
       if (playing) { stop(); return; }
       if (busy) return;
       if (buf) { start(0.9); return; }
       busy = true;
       btn.classList.add("loading");
+      btn.setAttribute("aria-busy", "true");
       load()
         .then(() => start(0.9))
-        .catch(() => {})
-        .then(() => { busy = false; btn.classList.remove("loading"); });
+        .catch(() => {
+          // 载入失败不能只是静默恢复原状，否则和「点了没反应」没区别
+          setLabel("载入失败");
+          setTimeout(() => { if (!playing) setLabel(LABEL); }, 2200);
+        })
+        .then(() => {
+          busy = false;
+          btn.classList.remove("loading");
+          btn.removeAttribute("aria-busy");
+        });
     });
 
     // 切到后台就挂起，回来接着放，不会因为时间轴空转而跳段
@@ -1526,8 +1486,7 @@ def main():
     # 5) 特效：待机微动 / 点击冲击波 / 深度雾
     src = apply_fx(src)
 
-    # 6) 树顶心形灯 + 照片上树
-    src = apply_crown(src)
+    # 6) 照片上树
     src = apply_photo(src)
 
     # 7) 背景音乐重写
