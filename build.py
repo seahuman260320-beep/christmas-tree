@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""在 christmas-tree 上注入「祝福挂卡 + 分享」与三项特效，生成 index.html。
+"""在 christmas-tree 上注入「祝福挂卡 + 分享」、三项特效与交互音效，生成 index.html。
 从 christmas-tree-viral.html（上游原始文件）重建，重复运行是安全的。
 """
 import io, os, sys
@@ -145,6 +145,205 @@ PANEL = """
 
 JS = """
   <script>
+  /* ===================== 交互音效引擎 =====================
+     视觉特效都是「发生即消失」的，缺一层听觉确认就会觉得轻飘飘。
+     这里给每个可感知的事件配一声，全部用 Web Audio 合成，不加载音频文件。
+     与背景音乐共用同一套审美：正弦/三角波为主，5120Hz 低通压掉毛刺，
+     程序生成的卷积混响制造同一空间感。音效走独立 AudioContext，
+     关掉 BGM 之后点击依然有反馈。
+     ======================================================== */
+  (function () {
+    "use strict";
+    var AC = window.AudioContext || window.webkitAudioContext;
+    var ctx = null, bus = null, lim = null, dry = null, wetIn = null;
+    var lastPoke = 0, pendingRing = false, VOL = 0.62, probe = null;
+
+    // 噪声乘指数衰减当脉冲响应，和 BGM 用的是同一思路
+    function makeIR(sec, decay) {
+      var rate = ctx.sampleRate, len = Math.max(1, Math.floor(rate * sec));
+      var buf = ctx.createBuffer(2, len, rate);
+      for (var ch = 0; ch < 2; ch++) {
+        var d = buf.getChannelData(ch);
+        for (var i = 0; i < len; i++) {
+          var x = i / len;
+          d[i] = (Math.random() * 2 - 1) * Math.pow(1 - x, decay);
+        }
+      }
+      return buf;
+    }
+
+    function init() {
+      if (ctx || !AC) return ctx;
+      try {
+        ctx = new AC();
+        // 总线：所有音效 -> bus -> 限幅 -> 高通(去直流轰隆) -> 扬声器
+        // 限幅是为了连点和 BGM 同时在场时不炸，也让整体能做得更响
+        bus = ctx.createGain(); bus.gain.value = VOL;
+        lim = ctx.createDynamicsCompressor();
+        lim.threshold.value = -9; lim.knee.value = 8; lim.ratio.value = 5;
+        lim.attack.value = 0.002; lim.release.value = 0.14;
+        var hp = ctx.createBiquadFilter();
+        hp.type = "highpass"; hp.frequency.value = 110; hp.Q.value = 0.6;
+        bus.connect(lim); lim.connect(hp); hp.connect(ctx.destination);
+
+        // 干湿两路：干声清晰，湿声负责空间
+        dry = ctx.createGain(); dry.gain.value = 0.88; dry.connect(bus);
+        var lp = ctx.createBiquadFilter();
+        lp.type = "lowpass"; lp.frequency.value = 5120; lp.Q.value = 0.4;
+        var conv = ctx.createConvolver(); conv.buffer = makeIR(2.6, 2.7);
+        wetIn = ctx.createGain(); wetIn.gain.value = 0.5;
+        wetIn.connect(lp); lp.connect(conv); conv.connect(bus);
+      } catch (e) { ctx = null; }
+      return ctx;
+    }
+
+    function ready() {
+      if (!init()) return null;
+      if (ctx.state === "suspended" && ctx.resume) { try { ctx.resume(); } catch (e) {} }
+      return ctx;
+    }
+
+    // 单个分音：振荡器 + 指数包络 + 可选声像 + 可选混响送出
+    function tone(o) {
+      if (!ctx) return;
+      var t0 = o.at, dur = o.dur;
+      var g = ctx.createGain();
+      var osc = ctx.createOscillator();
+      osc.type = o.type || "sine";
+      osc.frequency.setValueAtTime(o.f0, t0);
+      if (o.f1 && o.f1 !== o.f0) {
+        osc.frequency.exponentialRampToValueAtTime(o.f1, t0 + (o.glide || dur * 0.6));
+      }
+      var att = o.attack === undefined ? 0.006 : o.attack;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(o.gain, t0 + att);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      var tail = g;
+      if (o.pan && ctx.createStereoPanner) {
+        var p = ctx.createStereoPanner();
+        p.pan.value = Math.max(-1, Math.min(1, o.pan));
+        g.connect(p); tail = p;
+      }
+      osc.connect(g);
+      tail.connect(dry);
+      if (o.send) {
+        var s = ctx.createGain(); s.gain.value = o.send;
+        tail.connect(s); s.connect(wetIn);
+      }
+      osc.start(t0); osc.stop(t0 + dur + 0.05);
+    }
+
+    /* ---- 1) 点击冲击波：低频体感 + 木质触感 + 高频闪片 ---- */
+    // 连点按五声音阶（C D E G A C）上行，戳粒子时像在弹琴而不是重复哔声
+    var STEP = [0, 2, 4, 7, 9, 12];
+    var streak = 0;
+
+    function poke(nx, ny) {
+      if (!ready()) return;
+      var now = ctx.currentTime;
+      var gap = now - lastPoke;
+      if (gap < 0.085) return;                 // 按住拖拽时不要连成机关枪
+      var damp = gap < 0.24 ? 0.58 : 1;        // 连点自动让位
+      streak = gap < 0.9 ? (streak + 1) % STEP.length : 0;
+      lastPoke = now;
+
+      var t0 = now + 0.006;
+      var pan = (typeof nx === "number" ? nx : 0) * 0.72;
+      var amp = damp;
+      var ratio = Math.pow(2, STEP[streak] / 12);   // 音阶位移
+
+      // 低频：148 -> 46Hz 快速下滑，给出「戳到实体」的冲击
+      tone({ type: "sine", f0: 148, f1: 46, glide: 0.15, at: t0, dur: 0.42,
+             gain: 0.43 * amp, attack: 0.008, pan: pan * 0.4, send: 0.22 });
+      // 中频：三角波短促下滑，类似檀板/木质敲击，补上「实体感」
+      tone({ type: "triangle", f0: 640 * ratio, f1: 372 * ratio, glide: 0.045,
+             at: t0, dur: 0.105, gain: 0.13 * amp, attack: 0.003, pan: pan, send: 0.3 });
+      // 高频：三个稀疏泛音，对应波纹边缘那一圈亮点
+      var sparks = [[2634, 0.088, 0.62], [3971, 0.054, 0.74], [5488, 0.030, 0.86]];
+      for (var i = 0; i < sparks.length; i++) {
+        tone({ type: "sine", f0: sparks[i][0] * ratio, at: t0 + 0.004 + i * 0.007,
+               dur: sparks[i][2], gain: sparks[i][1] * amp,
+               attack: 0.004, pan: -pan * 0.55, send: 0.72 });
+      }
+    }
+
+    /* ---- 2) 挂卡：一声清越的钟（原来挂在 destination 上偏干，改走混响） ---- */
+    function ring() {
+      if (!ready()) return;
+      var t0 = ctx.currentTime + 0.02;
+      var base = [1174.66, 1567.98, 2349.32];
+      for (var i = 0; i < base.length; i++) {
+        tone({ type: "sine", f0: base[i], at: t0 + i * 0.014,
+               dur: 1.3 + i * 0.2, gain: 0.34 / (i * 0.75 + 1),
+               attack: 0.005, pan: (i - 1) * 0.18, send: 0.8 });
+      }
+    }
+
+    /* ---- 3) 分享开场：C 大调琶音铺开，只在首次手势后响 ---- */
+    function spread() {
+      if (!ready()) return;
+      var t0 = ctx.currentTime + 0.03;
+      var notes = [523.25, 659.25, 783.99, 1046.5];
+      for (var i = 0; i < notes.length; i++) {
+        var pan = (i - 1.5) * 0.3;
+        tone({ type: "sine", f0: notes[i], at: t0 + i * 0.108,
+               dur: 1.9 - i * 0.1, gain: 0.24, attack: 0.01, pan: pan, send: 0.92 });
+        tone({ type: "sine", f0: notes[i] * 2.02, at: t0 + i * 0.108,
+               dur: 0.85, gain: 0.07, attack: 0.006, pan: pan, send: 0.86 });
+      }
+    }
+
+    /* ---- 4) 面板开合：一条带通噪声扫频，替代生硬的出现/消失 ---- */
+    function swoosh(up) {
+      if (!ready()) return;
+      var now = ctx.currentTime;
+      var len = Math.floor(ctx.sampleRate * 0.34);
+      var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      var d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+      var src = ctx.createBufferSource(); src.buffer = buf;
+      var bp = ctx.createBiquadFilter();
+      bp.type = "bandpass"; bp.Q.value = 1.5;
+      bp.frequency.setValueAtTime(up ? 360 : 1900, now);
+      bp.frequency.exponentialRampToValueAtTime(up ? 2200 : 420, now + 0.3);
+      var g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(0.21, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+      src.connect(bp); bp.connect(g); g.connect(dry);
+      var s = ctx.createGain(); s.gain.value = 0.55;
+      g.connect(s); s.connect(wetIn);
+      src.start(now); src.stop(now + 0.36);
+    }
+
+    /* ---- 浏览器拦截自动播放：分享进来时的钟声要等第一次手势 ---- */
+    function queueRing() { pendingRing = true; }
+    function arm() {
+      if (!pendingRing) return;
+      pendingRing = false;
+      ring();
+    }
+
+    window.__sfx = {
+      poke: poke, ring: ring, spread: spread, swoosh: swoosh,
+      queueRing: queueRing, arm: arm,
+      get ctx() { return ctx; },
+      setVolume: function (v) {
+        VOL = Math.max(0, Math.min(1, v));
+        if (bus) bus.gain.value = VOL;
+      },
+      // 调试钩子：控制台用它挂 AnalyserNode 检查电平
+      _probe: function () {
+        if (!ctx || !bus) return null;
+        if (!probe) { probe = ctx.createAnalyser(); probe.fftSize = 2048; lim.connect(probe); }
+        return probe;
+      }
+    };
+  })();
+  </script>
+
+  <script>
   (function () {
     "use strict";
     var STORE = "wish_cards_v1", MAX = 5;
@@ -193,28 +392,16 @@ JS = """
       try { localStorage.setItem(STORE, JSON.stringify(list)); } catch (e) {}
     }
 
-    /* ---------- 音效：挂卡时一声清越的钟 ---------- */
-    var ac = null;
+    /* ---------- 音效：统一交给全局引擎，复用它的混响总线 ---------- */
     function chime() {
-      try {
-        if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)();
-        if (ac.state === "suspended") ac.resume();
-        var t0 = ac.currentTime + 0.02;
-        var bus = ac.createGain();
-        bus.gain.value = 0.15;
-        bus.connect(ac.destination);
-        [1174.66, 1567.98, 2349.32].forEach(function (f, i) {
-          var o = ac.createOscillator(), g = ac.createGain();
-          o.type = "sine";
-          o.frequency.value = f;
-          o.detune.value = i * 3 - 3;
-          g.gain.setValueAtTime(0.0001, t0);
-          g.gain.linearRampToValueAtTime(0.55 / (i + 1), t0 + 0.006);
-          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.95 + i * 0.16);
-          o.connect(g); g.connect(bus);
-          o.start(t0); o.stop(t0 + 1.4);
-        });
-      } catch (e) {}
+      if (window.__sfx) window.__sfx.ring();
+    }
+    // 分享链接进来时还没有用户手势，浏览器会拦掉声音，先记账等第一次点击
+    function chimeLater() {
+      if (!window.__sfx) return;
+      var c = window.__sfx.ctx;
+      if (c && c.state === "running") window.__sfx.ring();
+      else window.__sfx.queueRing();
     }
 
     /* ---------- 分享链接 ---------- */
@@ -304,10 +491,12 @@ JS = """
       lastFocus = document.activeElement;
       panel.hidden = false;
       toggle.classList.remove("hint");
+      if (window.__sfx) window.__sfx.swoosh(true);
       setTimeout(function () { input.focus(); }, 30);
     }
     function closePanel() {
       panel.hidden = true;
+      if (window.__sfx) window.__sfx.swoosh(false);
       if (lastFocus && lastFocus.focus) lastFocus.focus();
     }
 
@@ -383,6 +572,11 @@ JS = """
     /* ---------- 启动 ---------- */
     list = load();
 
+    // 首次手势时解锁音频，顺便把分享场景里排队的钟声放出来
+    document.addEventListener("pointerdown", function () {
+      if (window.__sfx) window.__sfx.arm();
+    }, { capture: true, passive: true });
+
     function readShared() {
       var m = /(?:^|[#&])w=([^&]+)/.exec(location.hash || "");
       if (!m) return null;
@@ -400,7 +594,7 @@ JS = """
       list = [w].concat(list.filter(function (x) { return x.text !== w.text; })).slice(0, MAX);
       render();
       showToast("朋友给你留了一句祝福", null, 5200);
-      setTimeout(chime, 900);
+      setTimeout(chimeLater, 900);
     }
 
     var shared = readShared();
@@ -408,7 +602,7 @@ JS = """
       list = [shared].concat(list.filter(function (w) { return w.text !== shared.text; })).slice(0, MAX);
       render();
       showToast("朋友给你留了一句祝福", null, 5200);
-      setTimeout(chime, 900);
+      setTimeout(chimeLater, 900);
     } else {
       render();
       setTimeout(function () { toggle.classList.add("hint"); }, list.length ? 5200 : 3200);
@@ -555,6 +749,7 @@ FX_RUNTIME = [
     pokeX = ((event.clientX - rect.left) / rect.width) * 2 - 1;
     pokeY = 1 - ((event.clientY - rect.top) / rect.height) * 2;
     pokeAt = clock;
+    if (window.__sfx) window.__sfx.poke(pokeX, pokeY);
   }, { passive: true });
 
   window.addEventListener("resize", schedule);''',
